@@ -19,7 +19,7 @@
  * 7=1.1.0（语言 0.2：字典/切片/方法/50 内建函数）8=1.2.0（语言 0.3：文件读写 + 异常）
  * 9=1.3.0（语言 0.4：十种语言的写法） */
 #ifndef BL_STAGE
-#define BL_STAGE 13
+#define BL_STAGE 14
 #endif
 
 #if BL_STAGE == 1
@@ -46,12 +46,18 @@
 #define BL_VERSION "1.5.0"
 #elif BL_STAGE == 12
 #define BL_VERSION "1.6.0"
-#else
+#elif BL_STAGE == 13
 #define BL_VERSION "1.7.0"
+#else
+#define BL_VERSION "1.7.1"
 #endif
 
 /* 语言本体版本，跟编译器版本分开走 */
 #define BL_LANG_VERSION "0.4"
+
+/* 跑一条命令：Windows 上把 UTF-8 命令行转成 UTF-16 再交给系统，
+   否则 cmd 按 936 代码页解释，中文路径（尤其是 -o 的输出名）会变乱码 */
+int bl_system(const char *cmd8);
 
 /* ---------------- 值 ---------------- */
 

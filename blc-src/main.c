@@ -34,6 +34,38 @@ static char **utf8_argv(int *argc) {
 }
 #endif
 
+/* 跑命令：Windows 直接 CreateProcessW 传 UTF-16 命令行。
+   不能交给 cmd.exe —— 它会把命令行按 936 代码页转一遍，中文输出名（-o 名字）会被写成乱码；
+   本机 MinGW 的 gcc 认 UTF-8 路径，所以整条命令行保持原样最稳。 */
+int bl_system(const char *cmd8) {
+#ifdef _WIN32
+    int n, rc = 1;
+    wchar_t *w;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    n = MultiByteToWideChar(CP_UTF8, 0, cmd8, -1, NULL, 0);
+    if (n <= 0) return system(cmd8);
+    w = (wchar_t *)xmalloc(sizeof(wchar_t) * (size_t)(n + 1));
+    MultiByteToWideChar(CP_UTF8, 0, cmd8, -1, w, n);
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    if (!CreateProcessW(NULL, w, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        rc = _wsystem(w);          /* 带管道/重定向之类 cmd 专有的命令，退回 cmd */
+        free(w);
+        return rc;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    free(w);
+    return (int)code;
+#else
+    return system(cmd8);
+#endif
+}
+
 /* 代码生成，实现在 codegen.c */
 char *blc_gen(Node *prog);
 /* 多语言入口，实现在 lang.c */
@@ -435,7 +467,7 @@ int main(int argc, char **argv) {
                  ccq, rtdir, rtdir, cfile, rtdir, exe);
 #endif
 
-        if (system(cmd) != 0) {
+        if (bl_system(cmd) != 0) {
             fprintf(stderr, "gcc 编译失败了，上面是它的报错\n");
             return 1;
         }

@@ -118,7 +118,7 @@ static int lang_c(const char *cc, const char *src, const char *exe) {
     char cmd[3000], ccq[600];
     quote_cc(cc, ccq, sizeof(ccq));
     snprintf(cmd, sizeof(cmd), "%s -std=c99 -O2 -static \"%s\" -o \"%s\"", ccq, src, exe);
-    if (system(cmd) != 0) {
+    if (bl_system(cmd) != 0) {
         fprintf(stderr, "gcc 编译失败了，上面是它的报错\n");
         return 1;
     }
@@ -159,7 +159,7 @@ static int lang_cpp(const char *cc, const char *src, const char *exe, const char
     }
     quote_cc(exe, outq, sizeof(outq));
     snprintf(cmd, sizeof(cmd), "%s -std=%s -O2 -static \"%s\" -o %s", cq, std_, src, outq);
-    if (system(cmd) != 0) {
+    if (bl_system(cmd) != 0) {
         fprintf(stderr, "g++ 编译失败了，上面是它的报错（要么代码有错，要么本机没装 g++）\n");
         return 1;
     }
@@ -289,7 +289,7 @@ static int lang_java(const char *self, const char *src, const char *exe,
         char jq[600];
         quote_cc(javac, jq, sizeof(jq));
         snprintf(cmd, sizeof(cmd), "%s -encoding UTF-8 -d \"%s\" \"%s\"", jq, classes, src);
-        if (system(cmd) != 0) {
+        if (bl_system(cmd) != 0) {
             fprintf(stderr, "javac 编译失败了，上面是它的报错（要么代码有错，要么本机没装 JDK）\n");
             return 1;
         }
@@ -330,7 +330,7 @@ static int lang_java(const char *self, const char *src, const char *exe,
     {
         char c[1400];
         snprintf(c, sizeof(c), "cmd /c rmdir /s /q \"%s\" >nul 2>nul", tmp);
-        system(c);
+        bl_system(c);
     }
     if (rc == 0) {
         if (bundle) printf("  → JRE 也打进 exe 了，别人机器上不装 JDK 也能跑（第一次启动要解包，慢几秒）\n");
@@ -409,7 +409,7 @@ static int lang_rust(const char *src, const char *exe) {
     }
     quote_cc(rustc, q, sizeof(q));
     snprintf(cmd, sizeof(cmd), "%s -O --edition 2021 -o \"%s\" \"%s\"", q, exe, src);
-    if (system(cmd) != 0) {
+    if (bl_system(cmd) != 0) {
         fprintf(stderr, "rustc 编译失败了，上面是它的报错\n");
         return 1;
     }
@@ -434,7 +434,7 @@ static int lang_fortran(const char *cc, const char *src, const char *exe) {
     }
     quote_cc(gfort, q, sizeof(q));
     snprintf(cmd, sizeof(cmd), "%s -O2 -static -o \"%s\" \"%s\"", q, exe, src);
-    if (system(cmd) != 0) {
+    if (bl_system(cmd) != 0) {
         fprintf(stderr, "gfortran 编译失败了，上面是它的报错\n");
         return 1;
     }
@@ -460,7 +460,7 @@ static int lang_asm(const char *cc, const char *src, const char *exe) {
 
     quote_cc(nasm, nq, sizeof(nq));
     snprintf(cmd, sizeof(cmd), "%s -f win64 \"%s\" -o \"%s\"", nq, src, obj);
-    if (system(cmd) != 0) {
+    if (bl_system(cmd) != 0) {
         fprintf(stderr, "nasm 汇编失败了，上面是它的报错\n");
         remove(obj);
         BL_RM_DIR(td);
@@ -468,7 +468,7 @@ static int lang_asm(const char *cc, const char *src, const char *exe) {
     }
     quote_cc(cc, gq, sizeof(gq));
     snprintf(cmd, sizeof(cmd), "%s \"%s\" -o \"%s\" -static", gq, obj, exe);
-    if (system(cmd) != 0) {
+    if (bl_system(cmd) != 0) {
         fprintf(stderr, "链接失败了，检查汇编里是不是写了 global main、调用约定对不对\n");
         remove(obj);
         BL_RM_DIR(td);
@@ -550,12 +550,12 @@ static int lang_dotnet(const char *src, const char *exe, const char *ext) {
                  "-p:DebugType=none -v q --nologo -o %s",
                  dq, pq, oq);
     }
-    if (system(cmd) != 0) {
+    if (bl_system(cmd) != 0) {
         fprintf(stderr, "dotnet publish 失败了，上面是它的报错\n");
         {
             char c[900];
             snprintf(c, sizeof(c), "cmd /c rmdir /s /q \"%s\" >nul 2>nul", td);
-            system(c);
+            bl_system(c);
         }
         return 1;
     }
@@ -579,7 +579,7 @@ static int lang_dotnet(const char *src, const char *exe, const char *ext) {
     {
         char c[900];
         snprintf(c, sizeof(c), "cmd /c rmdir /s /q \"%s\" >nul 2>nul", td);
-        system(c);
+        bl_system(c);
     }
     printf("编好了：%s\n", exe);
     printf("  → .NET 单文件产物，目标机要装 .NET 8 运行时（不是 SDK 也行）\n");
@@ -602,7 +602,7 @@ static int lang_go(const char *src, const char *exe) {
     }
     quote_cc(go, q, sizeof(q));
     snprintf(cmd, sizeof(cmd), "%s build -ldflags \"-s -w\" -o \"%s\" \"%s\"", q, exe, src);
-    if (system(cmd) != 0) {
+    if (bl_system(cmd) != 0) {
         fprintf(stderr, "go build 失败了，上面是它的报错\n");
         return 1;
     }
