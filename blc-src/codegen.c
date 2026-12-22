@@ -56,20 +56,38 @@ static void bf(Buf *b, const char *fmt, ...) {
 /* ---------------- 名字改写 ---------------- */
 
 /* 把任意名字换成 ASCII 标识符：字母数字下划线保留，其余字节写成 _uXX */
+/* 名字统一长度上限：所有调用点的缓冲都 >= 512，所以截断只在这里发生，
+   不会再出现“声明用长名、引用用短名”对不上的情况；超长时补 8 位哈希保唯一 */
+#define BLM 300
+
+static unsigned bl_hash(const char *s) {
+    unsigned h = 2166136261u;
+    while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
+    return h;
+}
+
 static void mangle(const char *s, char *out, int cap) {
     int i = 0, j = 0;
     unsigned char c;
-    while (s[i] && j < cap - 5) {
+    char full[BLM * 8 + 8];
+    int fj = 0;
+    while (s[i] && fj < (int)sizeof(full) - 6) {
         c = (unsigned char)s[i];
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
             (c >= '0' && c <= '9') || c == '_') {
-            out[j++] = (char)c;
+            full[fj++] = (char)c;
         } else {
-            j += snprintf(out + j, (size_t)(cap - j), "_u%02x", c);
+            fj += snprintf(full + fj, sizeof(full) - (size_t)fj, "_u%02x", c);
         }
         i++;
     }
-    out[j] = 0;
+    full[fj] = 0;
+    if (fj <= BLM) {
+        snprintf(out, (size_t)cap, "%s", full);
+        return;
+    }
+    memcpy(out, full, (size_t)(BLM - 9));
+    snprintf(out + (BLM - 9), (size_t)(cap - (BLM - 9)), "_%08x", bl_hash(s));
 }
 
 /* 把一个字符串写成 C 字面量，非 ASCII 字节用 \xHH 转义 */
@@ -260,37 +278,37 @@ static void addlive(Fx *f, const char *nm) {
 /* 解析一个变量名，成功返回 1 并把 C 标识符写进 out */
 static int resolve(Fx *f, const char *nm, char *out) {
     int i;
-    char m[500];
+    char m[4096];
     if (f->inmain) {
         for (i = 0; i < f->nlive; i++)
             if (strcmp(f->live[i], nm) == 0) {
-                mangle(nm, m, 500);
+                mangle(nm, m, sizeof(m));
                 snprintf(out, 512, "gv_%s", m);
                 return 1;
             }
     } else {
         for (i = 0; i < f->nloc; i++)
             if (strcmp(f->loc[i], nm) == 0) {
-                mangle(nm, m, 500);
+                mangle(nm, m, sizeof(m));
                 snprintf(out, 512, "v_%s", m);
                 return 1;
             }
         for (i = 0; i < f->npar; i++)
             if (strcmp(f->par[i], nm) == 0) {
-                mangle(nm, m, 500);
+                mangle(nm, m, sizeof(m));
                 snprintf(out, 512, "v_%s", m);
                 return 1;
             }
         for (i = 0; i < NGV; i++)
             if (strcmp(GV[i], nm) == 0) {
-                mangle(nm, m, 500);
+                mangle(nm, m, sizeof(m));
                 snprintf(out, 512, "gv_%s", m);
                 return 1;
             }
     }
     for (i = 0; i < NGF; i++)
         if (strcmp(GF[i].nm, nm) == 0) {
-            mangle(nm, m, 500);
+            mangle(nm, m, sizeof(m));
             snprintf(out, 512, "gf_%s", m);
             return 1;
         }
@@ -318,7 +336,7 @@ static void gstmt(Fx *f, Node *s) {
     switch (s->k) {
     case N_LET:
     case N_SET: {
-        char nm[512];
+        char nm[4096];
         gexpr(f, s->a, a);
         if (s->k == N_LET && f->inmain) addlive(f, s->name);
         if (!resolve(f, s->name, nm)) {
@@ -433,7 +451,7 @@ static void gstmt(Fx *f, Node *s) {
         break;
 
     case N_TRY: {
-        char nm[512];
+        char nm[4096];
         char lb[24];
         TryCtx *t;
         if (f->ntry >= 12) {
@@ -559,7 +577,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
         break;
 
     case N_VAR: {
-        char nm[512];
+        char nm[4096];
         if (resolve(f, n->name, nm)) {
             snprintf(out, 512, "%s", nm);
             return;
@@ -692,7 +710,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
 char *blc_gen(Node *prog) {
     Buf gvars, protos, funcs, mainb;
     int i, j;
-    char m[500];
+    char m[4096];
 
     GF = NULL;
     NGF = 0;
@@ -727,7 +745,7 @@ char *blc_gen(Node *prog) {
     for (i = 0; i < NGF; i++) {
         Node *fn = GF[i].nd;
         Fx f;
-        char nm[400];
+        char nm[4096];
         int k;
 
         memset(&f, 0, sizeof(f));
@@ -752,7 +770,7 @@ char *blc_gen(Node *prog) {
         bf(&funcs, "static BVal fn_%s(BVal *a, int n) {\n", nm);
         bs(&funcs, "    (void)n; (void)a;\n");
         for (k = 0; k < fn->n; k++) {
-            char pm[400];
+            char pm[4096];
             mangle(fn->v[k]->name, pm, sizeof(pm));
             if (fn->v[k]->a) {
                 /* 有默认值：先把默认表达式算出来，再按调用时给没给挑一个 */
@@ -773,7 +791,7 @@ char *blc_gen(Node *prog) {
             }
         }
         for (k = 0; k < f.nloc; k++) {
-            char lm[400];
+            char lm[4096];
             mangle(f.loc[k], lm, sizeof(lm));
             bf(&funcs, "    BVal v_%s = bl_null();\n", lm);
         }
@@ -802,7 +820,7 @@ char *blc_gen(Node *prog) {
 #endif
         bs(&mainb, "    bl_ln = 0;\n");
         for (j = 0; j < NGF; j++) {
-            char fm[400];
+            char fm[4096];
             mangle(GF[j].nm, fm, sizeof(fm));
             bs(&mainb, "    ");
             bs(&mainb, "gf_");
