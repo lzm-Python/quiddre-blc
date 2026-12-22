@@ -2100,6 +2100,247 @@ static BVal n_joinall(BVal *a, int n) {
     return bl_null();
 }
 
+/* --- 图形（X11 + Xft 文字） --- */
+#include <X11/Xlib.h>
+#include <X11/Xft/Xft.h>
+#include <locale.h>
+
+#define BL_SHAPE_MAX 512
+typedef struct { int t, a, b, c, d; } BShape;
+static BShape g_sh[BL_SHAPE_MAX];
+static int g_shn = 0;
+static Display *g_dpy = NULL;
+static Window g_win = 0;
+static GC g_gc = 0;
+static XftDraw *g_xd = NULL;
+static XftFont *g_xf = NULL;
+static XftColor g_xc;
+static char g_btext[2048] = "";
+static char g_btitle[256] = "B.L.";
+static int g_win_dead = 0;
+
+/* 窗口被外部关掉时，X 会回报“Picture 已失效”之类的无害错误，吞掉即可 */
+static int bl_x_err(Display *d, XErrorEvent *e) { (void)d; (void)e; return 0; }
+
+static void bl_x_repaint(void) {
+    int i;
+    if (!g_dpy || !g_win) return;
+    XClearWindow(g_dpy, g_win);
+    for (i = 0; i < g_shn; i++) {
+        BShape s = g_sh[i];
+        if (s.t == 0) {
+            XDrawLine(g_dpy, g_win, g_gc, s.a, s.b, s.c, s.d);
+        } else if (s.t == 1) {
+            if (s.c > 0 && s.d > 0) XDrawRectangle(g_dpy, g_win, g_gc, s.a, s.b, (unsigned)s.c, (unsigned)s.d);
+        } else if (s.t == 2) {
+            if (s.c > 0) XDrawArc(g_dpy, g_win, g_gc, s.a - s.c, s.b - s.c,
+                                  (unsigned)(s.c * 2), (unsigned)(s.c * 2), 0, 360 * 64);
+        }
+    }
+    if (g_btext[0] && g_xd && g_xf)
+        XftDrawStringUtf8(g_xd, &g_xc, g_xf, 24, 24 + g_xf->ascent,
+                          (const FcChar8 *)g_btext, (int)strlen(g_btext));
+    XFlush(g_dpy);
+}
+
+static BVal n_win_open(BVal *a, int n) {
+    BStr *t;
+    int scr;
+    XSetWindowAttributes at;
+    Atom wmdel;
+    char fontname[256];
+
+    if (n >= 1) {
+        t = bl_text(a[0], 0);
+        { int k = t->n < 255 ? t->n : 255; memcpy(g_btitle, t->p, (size_t)k); g_btitle[k] = 0; }
+    }
+    if (g_dpy) return bl_null();
+    setlocale(LC_ALL, "");
+    XSetErrorHandler(bl_x_err);
+    g_dpy = XOpenDisplay(NULL);
+    if (!g_dpy) bl_fail(bl_ln, "开窗失败：连不上图形界面（DISPLAY 没设置，或者当前是没有桌面的服务器）");
+    scr = DefaultScreen(g_dpy);
+    at.background_pixel = WhitePixel(g_dpy, scr);
+    at.event_mask = ExposureMask | KeyPressMask | StructureNotifyMask;
+    g_win = XCreateWindow(g_dpy, RootWindow(g_dpy, scr), 0, 0, 540, 360, 0,
+                          CopyFromParent, InputOutput, CopyFromParent,
+                          CWBackPixel | CWEventMask, &at);
+    if (!g_win) bl_fail(bl_ln, "开窗失败");
+    XStoreName(g_dpy, g_win, g_btitle);
+    {   /* 现代窗口用 _NET_WM_NAME 才能正确显示中文标题 */
+        Atom netname = XInternAtom(g_dpy, "_NET_WM_NAME", False);
+        Atom utf8 = XInternAtom(g_dpy, "UTF8_STRING", False);
+        XChangeProperty(g_dpy, g_win, netname, utf8, 8, PropModeReplace,
+                        (const unsigned char *)g_btitle, (int)strlen(g_btitle));
+    }
+    wmdel = XInternAtom(g_dpy, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(g_dpy, g_win, &wmdel, 1);
+    XMapWindow(g_dpy, g_win);
+    g_gc = XCreateGC(g_dpy, g_win, 0, NULL);
+    XSetForeground(g_dpy, g_gc, BlackPixel(g_dpy, scr));
+    XSetLineAttributes(g_dpy, g_gc, 1, LineSolid, CapButt, JoinMiter);
+    g_xd = XftDrawCreate(g_dpy, g_win, DefaultVisual(g_dpy, scr), DefaultColormap(g_dpy, scr));
+    snprintf(fontname, sizeof(fontname), "Noto Sans CJK SC:size=14");
+    g_xf = XftFontOpenName(g_dpy, scr, fontname);
+    if (!g_xf) g_xf = XftFontOpenName(g_dpy, scr, "sans:size=14");
+    if (!g_xf) g_xf = XftFontOpenName(g_dpy, scr, "fixed");
+    if (g_xf) {
+        XRenderColor rc;
+        rc.red = 0; rc.green = 0; rc.blue = 0; rc.alpha = 0xffff;
+        XftColorAllocValue(g_dpy, DefaultVisual(g_dpy, scr), DefaultColormap(g_dpy, scr), &rc, &g_xc);
+    }
+    XFlush(g_dpy);
+    return bl_null();
+}
+
+static BVal n_win_text(BVal *a, int n) {
+    BStr *t;
+    if (n < 1) bl_fail(bl_ln, "放字() 要给它一段文字");
+    t = bl_text(a[0], 0);
+    { int k = t->n < 2047 ? t->n : 2047; memcpy(g_btext, t->p, (size_t)k); g_btext[k] = 0; }
+    bl_x_repaint();
+    return bl_null();
+}
+
+static BVal n_win_run(BVal *a, int n) {
+    XEvent e;
+    Atom wmdel;
+    (void)a; (void)n;
+    if (!g_dpy || !g_win) bl_fail(bl_ln, "跑窗口() 之前要先开窗()");
+    wmdel = XInternAtom(g_dpy, "WM_DELETE_WINDOW", False);
+    for (;;) {
+        XNextEvent(g_dpy, &e);
+        if (e.type == Expose) {
+            if (e.xexpose.count == 0) bl_x_repaint();
+        } else if (e.type == KeyPress) {
+            break;
+        } else if (e.type == ClientMessage) {
+            if ((Atom)e.xclient.data.l[0] == wmdel) break;
+        } else if (e.type == DestroyNotify) {
+            g_win_dead = 1;
+            break;
+        }
+    }
+    if (!g_win_dead) {
+        if (g_xd) { XftDrawDestroy(g_xd); g_xd = NULL; }
+        if (g_gc) { XFreeGC(g_dpy, g_gc); g_gc = 0; }
+        XDestroyWindow(g_dpy, g_win);
+    }
+    g_xd = NULL; g_gc = 0;
+    if (g_xf) { XftFontClose(g_dpy, g_xf); g_xf = NULL; }
+    g_win = 0;
+    g_win_dead = 0;
+    XCloseDisplay(g_dpy);
+    g_dpy = NULL;
+    return bl_null();
+}
+
+static BVal n_draw_clear(BVal *a, int n) {
+    (void)a; (void)n;
+    g_shn = 0;
+    bl_x_repaint();
+    return bl_null();
+}
+
+static BVal n_draw_line(BVal *a, int n) {
+    if (n < 4) bl_fail(bl_ln, "画线() 要四个数：x1, y1, x2, y2");
+    if (g_shn < BL_SHAPE_MAX) {
+        BShape s; s.t = 0;
+        s.a = bl_iv(a[0]); s.b = bl_iv(a[1]); s.c = bl_iv(a[2]); s.d = bl_iv(a[3]);
+        g_sh[g_shn++] = s;
+        bl_x_repaint();
+    }
+    return bl_null();
+}
+
+static BVal n_draw_rect(BVal *a, int n) {
+    if (n < 4) bl_fail(bl_ln, "画矩形() 要四个数：x, y, 宽, 高");
+    if (g_shn < BL_SHAPE_MAX) {
+        BShape s; s.t = 1;
+        s.a = bl_iv(a[0]); s.b = bl_iv(a[1]); s.c = bl_iv(a[2]); s.d = bl_iv(a[3]);
+        g_sh[g_shn++] = s;
+        bl_x_repaint();
+    }
+    return bl_null();
+}
+
+static BVal n_draw_circle(BVal *a, int n) {
+    if (n < 3) bl_fail(bl_ln, "画圆() 要三个数：圆心 x, 圆心 y, 半径");
+    if (g_shn < BL_SHAPE_MAX) {
+        BShape s; s.t = 2;
+        s.a = bl_iv(a[0]); s.b = bl_iv(a[1]); s.c = bl_iv(a[2]); s.d = 0;
+        g_sh[g_shn++] = s;
+        bl_x_repaint();
+    }
+    return bl_null();
+}
+
+/* --- 三维（跟 Windows 侧同一套透视投影与旋转） --- */
+static double g_camcx = 270, g_camcy = 170, g_camd = 600;
+
+static void bl_proj(double x, double y, double z, int *ox, int *oy) {
+    double s = g_camd / (g_camd + z);
+    if (s < 0.01) s = 0.01;
+    *ox = (int)(g_camcx + x * s);
+    *oy = (int)(g_camcy + y * s);
+}
+
+static void bl_addline(int x1, int y1, int x2, int y2) {
+    if (g_shn < BL_SHAPE_MAX) {
+        BShape s; s.t = 0; s.a = x1; s.b = y1; s.c = x2; s.d = y2;
+        g_sh[g_shn++] = s;
+    }
+}
+
+static BVal n_set3d(BVal *a, int n) {
+    if (n < 2) bl_fail(bl_ln, "设三维() 至少给两项：屏幕中心 x, 屏幕中心 y（第三项是视距）");
+    g_camcx = (double)bl_iv(a[0]);
+    g_camcy = (double)bl_iv(a[1]);
+    if (n >= 3) g_camd = (double)bl_iv(a[2]);
+    if (g_camd < 50) g_camd = 50;
+    return bl_null();
+}
+
+static BVal n_line3d(BVal *a, int n) {
+    int x1, y1, x2, y2;
+    if (n < 6) bl_fail(bl_ln, "画三维线() 要六个数：x1,y1,z1,x2,y2,z2");
+    bl_proj((double)bl_iv(a[0]), (double)bl_iv(a[1]), (double)bl_iv(a[2]), &x1, &y1);
+    bl_proj((double)bl_iv(a[3]), (double)bl_iv(a[4]), (double)bl_iv(a[5]), &x2, &y2);
+    bl_addline(x1, y1, x2, y2);
+    bl_x_repaint();
+    return bl_null();
+}
+
+static BVal n_cube3d(BVal *a, int n) {
+    double ax, ay, h, sx, cx, sy, cy;
+    double px[8], py[8], pz[8];
+    int vx[8], vy[8], i;
+    int edges[12][2] = {{0,1},{1,3},{3,2},{2,0},{4,5},{5,7},{7,6},{6,4},
+                        {0,4},{1,5},{2,6},{3,7}};
+    if (n < 3) bl_fail(bl_ln, "画立方体() 要三项：绕X轴角度, 绕Y轴角度, 半边长");
+    ax = (double)bl_iv(a[0]) * 3.14159265358979 / 180.0;
+    ay = (double)bl_iv(a[1]) * 3.14159265358979 / 180.0;
+    h  = (double)bl_iv(a[2]);
+    sx = sin(ax); cx = cos(ax);
+    sy = sin(ay); cy = cos(ay);
+    for (i = 0; i < 8; i++) {
+        double x = (i & 1) ? h : -h;
+        double y = (i & 2) ? h : -h;
+        double z = (i & 4) ? h : -h;
+        double y1, z1, x2, z2;
+        y1 = y * cx - z * sx;
+        z1 = y * sx + z * cx;
+        x2 = x * cy + z1 * sy;
+        z2 = -x * sy + z1 * cy;
+        px[i] = x2; py[i] = y1; pz[i] = z2;
+        bl_proj(px[i], py[i], pz[i], &vx[i], &vy[i]);
+    }
+    for (i = 0; i < 12; i++)
+        bl_addline(vx[edges[i][0]], vy[edges[i][0]], vx[edges[i][1]], vy[edges[i][1]]);
+    bl_x_repaint();
+    return bl_null();
+}
+
 /* --- Web 服务端（POSIX socket） --- */
 #define BL_ROUTE_MAX 32
 static int g_ls = -1;
@@ -2451,6 +2692,16 @@ static BNat NAT[] = {
     {"画三维线", n_line3d, 6, 6}, {"line3d", n_line3d, 6, 6},
     {"画立方体", n_cube3d, 3, 3}, {"cube3d", n_cube3d, 3, 3},
 #else
+    {"开窗", n_win_open, 0, 1}, {"openwin", n_win_open, 0, 1},
+    {"放字", n_win_text, 1, 1}, {"puttext", n_win_text, 1, 1},
+    {"跑窗口", n_win_run, 0, 0}, {"runwin", n_win_run, 0, 0},
+    {"清屏", n_draw_clear, 0, 0}, {"clear", n_draw_clear, 0, 0},
+    {"画线", n_draw_line, 4, 4}, {"line", n_draw_line, 4, 4},
+    {"画矩形", n_draw_rect, 4, 4}, {"rect", n_draw_rect, 4, 4},
+    {"画圆", n_draw_circle, 3, 3}, {"circle", n_draw_circle, 3, 3},
+    {"设三维", n_set3d, 2, 3}, {"set3d", n_set3d, 2, 3},
+    {"画三维线", n_line3d, 6, 6}, {"line3d", n_line3d, 6, 6},
+    {"画立方体", n_cube3d, 3, 3}, {"cube3d", n_cube3d, 3, 3},
     {"开线程", n_spawn, 1, 1}, {"spawn", n_spawn, 1, 1}, {"thread", n_spawn, 1, 1},
     {"等线程", n_joinall, 0, 0}, {"join", n_joinall, 0, 0},
     {"开服务", n_srv_start, 1, 1}, {"serve", n_srv_start, 1, 1},

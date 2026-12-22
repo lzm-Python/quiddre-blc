@@ -431,7 +431,7 @@ int main(int argc, char **argv) {
                  "%s -std=c99 -O0 -I\"%s\" -I\"%s/third_party/sqlite\" \"%s\" \"%s/blrt.c\" \"%s/third_party/sqlite/libsqlite3.a\" -o \"%s\" -lwinhttp -lws2_32 -luser32 -lgdi32 -lcomctl32",
                  ccq, rtdir, rtdir, cfile, rtdir, rtdir, exe);
 #else
-                 "%s -std=c99 -O0 -I\"%s\" -I\"%s/third_party/sqlite\" \"%s\" \"%s/blrt.c\" -o \"%s\" -lsqlite3 -lm -lpthread -ldl",
+                 "%s -std=c99 -O0 -I\"%s\" -I\"%s/third_party/sqlite\" -I/usr/include/freetype2 \"%s\" \"%s/blrt.c\" -o \"%s\" -lsqlite3 -lm -lpthread -ldl -lX11 -lXft",
                  ccq, rtdir, rtdir, cfile, rtdir, exe);
 #endif
 
