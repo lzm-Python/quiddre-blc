@@ -26,7 +26,7 @@
 #define MAX_ITEM 4096
 
 static char *read_all(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = bl_fopen(path, "rb");
     long n;
     char *p;
     size_t got;
@@ -42,14 +42,14 @@ static char *read_all(const char *path) {
 }
 
 static int has_file(const char *p) {
-    FILE *f = fopen(p, "rb");
+    FILE *f = bl_fopen(p, "rb");
     if (!f) return 0;
     fclose(f);
     return 1;
 }
 
 static void write_tmp(const char *path, const char *data, long n) {
-    FILE *f = fopen(path, "wb");
+    FILE *f = bl_fopen(path, "wb");
     if (!f) return;
     fwrite(data, 1, (size_t)n, f);
     fclose(f);
@@ -62,7 +62,7 @@ static void join(char *out, size_t cap, const char *a, const char *b) {
 
 static void mkdir1(const char *p) {
 #ifdef _WIN32
-    CreateDirectoryA(p, NULL);
+    { wchar_t w[1024]; if (MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1023) > 0) CreateDirectoryW(w, NULL); }
 #else
     (void)p;
 #endif
@@ -209,6 +209,7 @@ static int lang_py(const char *self, const char *src, const char *exe, const cha
         fprintf(stderr, "打不开：%s\n", src);
         return 1;
     }
+    bl_mkdirs_for(exe);
     snprintf(mainpy, sizeof(mainpy), "%s.main.py", exe);
     write_tmp(mainpy, code, (long)strlen(code));
     names[n] = xstrdup2("main.py");
@@ -220,7 +221,7 @@ static int lang_py(const char *self, const char *src, const char *exe, const cha
     list_free(names, n);
     list_free(paths, n);
     free(code);
-    remove(mainpy);
+    bl_remove(mainpy);
     if (rc == 0) printf("  → 这个 exe 里带着 CPython 3.13，别人机器上不装 Python 也能跑\n");
     return rc;
 }
@@ -238,6 +239,7 @@ static int lang_js(const char *self, const char *src, const char *exe) {
         fprintf(stderr, "打不开：%s\n", src);
         return 1;
     }
+    bl_mkdirs_for(exe);
     snprintf(mainjs, sizeof(mainjs), "%s.main.js", exe);
     write_tmp(mainjs, code, (long)strlen(code));
 
@@ -248,7 +250,7 @@ static int lang_js(const char *self, const char *src, const char *exe) {
     list_free(names, 1);
     list_free(paths, 1);
     free(code);
-    remove(mainjs);
+    bl_remove(mainjs);
     if (rc == 0) printf("  → QuickJS 引擎链在 exe 里，不装 Node.js 也能跑\n");
     return rc;
 }
@@ -462,7 +464,7 @@ static int lang_asm(const char *cc, const char *src, const char *exe) {
     snprintf(cmd, sizeof(cmd), "%s -f win64 \"%s\" -o \"%s\"", nq, src, obj);
     if (bl_system(cmd) != 0) {
         fprintf(stderr, "nasm 汇编失败了，上面是它的报错\n");
-        remove(obj);
+        bl_remove(obj);
         BL_RM_DIR(td);
         return 1;
     }
@@ -470,11 +472,11 @@ static int lang_asm(const char *cc, const char *src, const char *exe) {
     snprintf(cmd, sizeof(cmd), "%s \"%s\" -o \"%s\" -static", gq, obj, exe);
     if (bl_system(cmd) != 0) {
         fprintf(stderr, "链接失败了，检查汇编里是不是写了 global main、调用约定对不对\n");
-        remove(obj);
+        bl_remove(obj);
         BL_RM_DIR(td);
         return 1;
     }
-    remove(obj);
+    bl_remove(obj);
     BL_RM_DIR(td);
     printf("编好了：%s\n", exe);
     printf("  → nasm 出 win64 目标文件，gcc 链接；入口按 main 找，printf 直接 extern 就行\n");
@@ -522,7 +524,7 @@ static int lang_dotnet(const char *src, const char *exe, const char *ext) {
         free(code);
     }
 
-    f = fopen(proj, "wb");
+    f = bl_fopen(proj, "wb");
     if (!f) {
         fprintf(stderr, "写不了：%s\n", proj);
         return 1;

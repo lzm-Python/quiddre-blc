@@ -11,6 +11,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#include <direct.h>
 
 /* 命令行参数按 UTF-16 取回来再转 UTF-8，省得中文文件名、中文代码在 936 代码页下变乱码 */
 static char **utf8_argv(int *argc) {
@@ -82,8 +83,15 @@ static int self_path(char *out, int cap) {
     if (n == 0 || n >= (DWORD)cap) return 0;
     return 1;
 #else
-    snprintf(out, (size_t)cap, "%s", "blc");
-    return 1;
+    {
+        long n = (long)readlink("/proc/self/exe", out, (size_t)cap - 1);
+        if (n <= 0 || n >= (long)cap) {
+            snprintf(out, (size_t)cap, "%s", "blc");
+            return 1;
+        }
+        out[n] = 0;
+        return 1;
+    }
 #endif
 }
 
@@ -92,10 +100,11 @@ static int self_path(char *out, int cap) {
 #include <wchar.h>
 #else
 #include <unistd.h>
+#include <sys/types.h>
 #include <sys/stat.h>
 #endif
 #ifdef _WIN32
-static FILE *bl_fopen_any(const char *path, const char *mode) {
+FILE *bl_fopen(const char *path, const char *mode) {
     wchar_t w[1024], wm[8];
     FILE *f;
     if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1023) > 0) {
@@ -110,11 +119,50 @@ static FILE *bl_fopen_any(const char *path, const char *mode) {
     }
     return fopen(path, mode);
 }
-#define bl_open(p, m) bl_fopen_any((p), (m))
+#define bl_open(p, m) bl_fopen((p), (m))
 #else
-#define bl_open(p, m) fopen((p), (m))
+FILE *bl_fopen(const char *path, const char *mode) { return fopen(path, mode); }
+#define bl_open(p, m) bl_fopen((p), (m))
 #endif
 
+#ifdef _WIN32
+int bl_mkdir(const char *path) {
+    wchar_t w[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1023) > 0) return _wmkdir(w);
+    return _mkdir(path);
+}
+int bl_remove(const char *path) {
+    wchar_t w[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1023) > 0) return _wremove(w);
+    return remove(path);
+}
+#else
+int bl_mkdir(const char *path) { return mkdir(path, 0777); }
+int bl_remove(const char *path) { return remove(path); }
+#endif
+
+/* 把 filepath 的父目录多级建出来；盘根不动 */
+void bl_mkdirs_for(const char *filepath) {
+    char buf[1400];
+    size_t i, n = strlen(filepath);
+    if (n == 0 || n >= sizeof(buf)) return;
+    memcpy(buf, filepath, n + 1);
+    for (i = n; i > 0; i--) {
+        if (buf[i - 1] == '/' || buf[i - 1] == '\\') { buf[i - 1] = 0; break; }
+    }
+    if (i <= 1) return;
+    n = strlen(buf);
+    if (n <= 2 && buf[1] == ':') return;
+    for (i = 1; i < n; i++) {
+        if (buf[i] == '/' || buf[i] == '\\') {
+            char c = buf[i];
+            buf[i] = 0;
+            bl_mkdir(buf);
+            buf[i] = c;
+        }
+    }
+    bl_mkdir(buf);
+}
 static char *read_file(const char *path) {
     FILE *f = bl_open(path, "rb");
     long n;
@@ -466,6 +514,8 @@ int main(int argc, char **argv) {
                  "%s -std=c99 -O0 -I\"%s\" -I\"%s/third_party/sqlite\" -I/usr/include/freetype2 \"%s\" \"%s/blrt.c\" -o \"%s\" -lsqlite3 -lm -lpthread -ldl -lX11 -lXft",
                  ccq, rtdir, rtdir, cfile, rtdir, exe);
 #endif
+
+        bl_mkdirs_for(exe);      /* -o 指到还没建的目录里，先把目录补出来 */
 
         if (bl_system(cmd) != 0) {
             fprintf(stderr, "gcc 编译失败了，上面是它的报错\n");

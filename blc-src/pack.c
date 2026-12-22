@@ -5,10 +5,13 @@
  */
 
 #include "pack.h"
+#include "bl.h"
 
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
+#else
+#include <sys/stat.h>
 #endif
 
 #include <stdint.h>
@@ -36,7 +39,7 @@ static unsigned long fnv(const void *data, size_t n, unsigned long h) {
 }
 
 static unsigned long fsize(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = bl_fopen(path, "rb");
     long n;
     if (!f) return 0;
     fseek(f, 0, SEEK_END);
@@ -45,7 +48,8 @@ static unsigned long fsize(const char *path) {
     return n > 0 ? (unsigned long)n : 0;
 }
 
-#ifdef _WIN32
+/* 建目录（多级），Windows 与 Linux 都走 bl_mkdir（UTF-8 路径）
+   注意：参数当目录用，末尾就是目录名 */
 static void mkdirs(const char *path) {
     char buf[1400];
     size_t i, n = strlen(path);
@@ -55,13 +59,12 @@ static void mkdirs(const char *path) {
         if (buf[i] == '/' || buf[i] == '\\') {
             char c = buf[i];
             buf[i] = 0;
-            _mkdir(buf);
+            bl_mkdir(buf);
             buf[i] = c;
         }
     }
-    _mkdir(buf);
+    bl_mkdir(buf);
 }
-#endif
 
 static int pump(FILE *in, FILE *out, unsigned long *done) {
     unsigned char buf[65536];
@@ -76,14 +79,17 @@ static int pump(FILE *in, FILE *out, unsigned long *done) {
 }
 
 static int dup_file(const char *from, const char *to, unsigned long *done) {
-    FILE *a = fopen(from, "rb"), *b;
+    FILE *a = bl_fopen(from, "rb"), *b;
     int rc;
     if (!a) return 2;
-    b = fopen(to, "wb");
+    b = bl_fopen(to, "wb");
     if (!b) { fclose(a); return 3; }
     rc = pump(a, b, done);
     fclose(a);
     fclose(b);
+#ifndef _WIN32
+    chmod(to, 0755);      /* 打包出来的程序要能直接跑 */
+#endif
     return rc;
 }
 
@@ -99,6 +105,7 @@ int pack_build(const char *self, const char *out, int kind,
         return 1;
     }
 
+    bl_mkdirs_for(out);          /* -o 指到还没建的目录里，先补上目录 */
     rc = dup_file(self, out, &self_sz);
     if (rc != 0 || self_sz == 0) {
         fprintf(stderr, "在 %s 上写不了（%d），换 -o 指定别的名字\n", out, rc);
@@ -106,13 +113,13 @@ int pack_build(const char *self, const char *out, int kind,
     }
     payload_off = self_sz;
 
-    f = fopen(out, "ab");
+    f = bl_fopen(out, "ab");
     if (!f) {
         fprintf(stderr, "写不了：%s\n", out);
         return 1;
     }
     for (i = 0; i < (unsigned long)n; i++) {
-        FILE *a = fopen(paths[i], "rb");
+        FILE *a = bl_fopen(paths[i], "rb");
         unsigned long wrote = 0;
         if (!a) {
             fclose(f);
@@ -174,7 +181,7 @@ typedef struct {
 } App;
 
 static int read_footer(const char *exe, App *a) {
-    FILE *f = fopen(exe, "rb");
+    FILE *f = bl_fopen(exe, "rb");
     long sz;
     unsigned char ft[FOOT_SIZE];
     unsigned int k32 = 0, c32 = 0;
@@ -204,7 +211,7 @@ static int read_footer(const char *exe, App *a) {
 }
 
 static unsigned char *get_entry(const char *exe, App *a, const char *want, long *len) {
-    FILE *f = fopen(exe, "rb");
+    FILE *f = bl_fopen(exe, "rb");
     int i;
     if (!f) return NULL;
     fseek(f, (long)a->table_off, SEEK_SET);
@@ -238,7 +245,7 @@ static unsigned char *get_entry(const char *exe, App *a, const char *want, long 
 }
 
 static int extract_all(const char *exe, App *a, char *outdir, size_t cap) {
-    FILE *f = fopen(exe, "rb");
+    FILE *f = bl_fopen(exe, "rb");
     const char *la = getenv("LOCALAPPDATA");
     const char *tp = getenv("TEMP");
     char dir[1200], marker[1300], target[1500];
@@ -286,7 +293,7 @@ static int extract_all(const char *exe, App *a, char *outdir, size_t cap) {
         }
 #endif
         if (fsize(target) == sz) continue;
-        o = fopen(target, "wb");
+        o = bl_fopen(target, "wb");
         if (!o) { ok = 0; break; }
         fseek(f, (long)a->payload_off + (long)off, SEEK_SET);
         while (done < sz) {
@@ -301,7 +308,7 @@ static int extract_all(const char *exe, App *a, char *outdir, size_t cap) {
     }
     fclose(f);
     if (ok) {
-        FILE *m = fopen(marker, "wb");
+        FILE *m = bl_fopen(marker, "wb");
         if (m) { fputs("ok", m); fclose(m); }
     }
     return ok;
