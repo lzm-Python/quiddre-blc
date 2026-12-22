@@ -56,8 +56,13 @@ static void write_tmp(const char *path, const char *data, long n) {
 }
 
 static void join(char *out, size_t cap, const char *a, const char *b) {
+#ifdef _WIN32
     if (b && b[0]) snprintf(out, cap, "%s\\%s", a, b);
     else snprintf(out, cap, "%s", a);
+#else
+    if (b && b[0]) snprintf(out, cap, "%s/%s", a, b);
+    else snprintf(out, cap, "%s", a);
+#endif
 }
 
 static void mkdir1(const char *p) {
@@ -170,6 +175,11 @@ static int lang_cpp(const char *cc, const char *src, const char *exe, const char
 
 /* ---------------- .py：CPython 打进去 ---------------- */
 
+#ifndef _WIN32
+static int lang_py_linux(const char *src, const char *exe, const char *rtroot);
+#endif
+
+#ifdef _WIN32
 static int lang_py(const char *self, const char *src, const char *exe, const char *rtroot) {
     char pyexe[1200], pyapp[1200], mainpy[1200];
     char *names[MAX_ITEM], *paths[MAX_ITEM];
@@ -225,6 +235,12 @@ static int lang_py(const char *self, const char *src, const char *exe, const cha
     if (rc == 0) printf("  → 这个 exe 里带着 CPython 3.13，别人机器上不装 Python 也能跑\n");
     return rc;
 }
+#else
+static int lang_py(const char *self, const char *src, const char *exe, const char *rtroot) {
+    (void)self;
+    return lang_py_linux(src, exe, rtroot);
+}
+#endif
 
 /* ---------------- .js：QuickJS 就在 exe 里 ---------------- */
 
@@ -254,6 +270,99 @@ static int lang_js(const char *self, const char *src, const char *exe) {
     if (rc == 0) printf("  → QuickJS 引擎链在 exe 里，不装 Node.js 也能跑\n");
     return rc;
 }
+
+
+#ifndef _WIN32
+/* ---------------- .py（Linux）：静态 libpython + stdlib 压缩包 ----------------
+ * 思路：先把 blpystub.c 用静态 libpython 编成空壳，再把 main.py 和 py<ver>.zip
+ * 追加到壳尾巴上（跟 Windows 那条路同一套 BL 尾表）。跑的时候壳自己解包、
+ * Py_SetPath 指到解出来的 zip，目标机器不装 Python 也能跑。 */
+
+#include <dirent.h>
+#include <sys/stat.h>
+
+static int is_dir(const char *p) {
+    DIR *d = opendir(p);
+    if (!d) return 0;
+    closedir(d);
+    return 1;
+}
+
+/* 找一个带静态库的 CPython：返回 include 目录、.a 路径、版本标记（如 310） */
+static int find_python(char *inc, size_t inccap, char *lib, size_t libcap,
+                       char *tag, size_t tagcap, int *minor) {
+    int v;
+    for (v = 14; v >= 8; v--) {
+        char a[300], b[400], c[400];
+        snprintf(a, sizeof(a), "/usr/include/python3.%d", v);
+        if (!is_dir(a)) continue;
+        snprintf(b, sizeof(b), "/usr/lib/python3.%d/config-3.%d-x86_64-linux-gnu/libpython3.%d.a", v, v, v);
+        snprintf(c, sizeof(c), "/usr/lib/x86_64-linux-gnu/libpython3.%d.a", v);
+        if (has_file(b)) snprintf(lib, libcap, "%s", b);
+        else if (has_file(c)) snprintf(lib, libcap, "%s", c);
+        else continue;
+        snprintf(inc, inccap, "%s", a);
+        snprintf(tag, tagcap, "3%d", v);   /* zip 名用这个：py310.zip */
+        if (minor) *minor = v;
+        return 1;
+    }
+    return 0;
+}
+
+static int lang_py_linux(const char *src, const char *exe, const char *rtroot) {
+    char inc[300], lib[400], tag[16], stub[1200], tmpstub[1300], zipf[1300];
+    char cmd[3000];
+    char *names[2], *paths[2];
+    int minor = 0, rc;
+
+    if (!find_python(inc, sizeof(inc), lib, sizeof(lib), tag, sizeof(tag), &minor)) {
+        fprintf(stderr, "本机找不到 CPython 的静态库和头文件，编不了 .py\n");
+        fprintf(stderr, "装一下：sudo apt install python3-dev\n");
+        return 1;
+    }
+
+    join(stub, sizeof(stub), rtroot, "blpystub.c");
+    if (!has_file(stub)) {
+        fprintf(stderr, "缺启动器源码：%s\n", stub);
+        fprintf(stderr, "发行包里应该有 blpystub.c，少了就重下一份\n");
+        return 1;
+    }
+    join(zipf, sizeof(zipf), rtroot, "runtime/py");
+    {
+        size_t l = strlen(zipf);
+        snprintf(zipf + l, sizeof(zipf) - l, "%s.zip", tag);
+    }
+    if (!has_file(zipf)) {
+        fprintf(stderr, "缺 Python 标准库包：%s\n", zipf);
+        fprintf(stderr, "发行包里有 runtime/py%s.zip，自己编的话按 BUILDING-Linux.md 里的命令打一个\n", tag);
+        return 1;
+    }
+
+    snprintf(tmpstub, sizeof(tmpstub), "%s.blpystub", exe);
+    bl_mkdirs_for(tmpstub);
+    snprintf(cmd, sizeof(cmd),
+             "gcc -O2 -I\"%s\" \"%s\" \"%s\" -lm -ldl -lpthread -lutil -lz -lexpat -o \"%s\"",
+             inc, stub, lib, tmpstub);
+    if (bl_system(cmd) != 0) {
+        fprintf(stderr, "启动器编译失败了，上面是 gcc 的报错\n");
+        fprintf(stderr, "多半是本机缺静态库：sudo apt install python3-dev zlib1g-dev libexpat1-dev\n");
+        return 1;
+    }
+
+    names[0] = xstrdup2("main.py");
+    paths[0] = xstrdup2(src);
+    names[1] = xstrdup2("py.zip");
+    paths[1] = xstrdup2(zipf);
+    rc = pack_build(tmpstub, exe, PK_PY, (const char **)names, (const char **)paths, 2);
+    list_free(names, 2);
+    list_free(paths, 2);
+    bl_remove(tmpstub);
+
+    if (rc == 0)
+        printf("  → 这个程序里带着 CPython 3.%d 和整套标准库，别人机器上不装 Python 也能跑\n", minor);
+    return rc;
+}
+#endif
 
 /* ---------------- .java ---------------- */
 

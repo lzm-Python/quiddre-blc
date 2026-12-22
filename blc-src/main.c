@@ -6,7 +6,15 @@
  *   blc 程序.bl --cc 路径  指定 gcc（默认用 PATH 里的）
  */
 
+#ifndef _WIN32
+#define _DEFAULT_SOURCE      /* 不加这个，-std=c99 下 readlink 不给声明 */
+#endif
+
 #include "bl.h"
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
