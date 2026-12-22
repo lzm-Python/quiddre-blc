@@ -242,9 +242,9 @@ typedef struct {
     int ntry;
 } Fx;
 
-static void tmpname(Fx *f, char *out) {
+static void tmpname(Fx *f, char *out, size_t cap) {
     f->tmp++;
-    snprintf(out, 512, "t%d", f->tmp);
+    snprintf(out, cap, "t%d", f->tmp);
 }
 
 /* 主程序里走到一条 let / for 之后，这个名字才“生效”，跟解释器一致 */
@@ -366,8 +366,8 @@ static void gstmt(Fx *f, Node *s) {
     case N_FOR: {
         char seq[32], i[24], cnt[24], nm[512], nm2[512];
         gexpr(f, s->a, seq);
-        tmpname(f, i);
-        tmpname(f, cnt);
+        tmpname(f, i, sizeof(i));
+        tmpname(f, cnt, sizeof(cnt));
         if (f->inmain) addlive(f, s->name);
         if (!resolve(f, s->name, nm)) {
             err_set(ln, "循环变量 %s 在这里看不到", s->name);
@@ -537,13 +537,13 @@ static void gexpr(Fx *f, Node *n, char *out) {
 
     switch (n->k) {
     case N_NUM:
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_num(%.17g);\n", t, n->num);
         snprintf(out, 512, "%s", t);
         break;
 
     case N_STR:
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bs(&f->body, "BVal ");
         bs(&f->body, t);
         bs(&f->body, " = bl_str(");
@@ -553,7 +553,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
         break;
 
     case N_NULL:
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_null();\n", t);
         snprintf(out, 512, "%s", t);
         break;
@@ -565,7 +565,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
             return;
         }
         /* 找不到就交给运行时当内置函数查，查不到再报“变量没定义” */
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bs(&f->body, "BVal ");
         bs(&f->body, t);
         bs(&f->body, " = bl_getnative(");
@@ -576,7 +576,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
     }
 
     case N_DICT:
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_newdict();\n", t);
         for (i = 0; i + 1 < n->n; i += 2) {
             gexpr(f, n->v[i], a);
@@ -591,7 +591,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
         gexpr(f, n->a, a);
         if (n->b) gexpr(f, n->b, s1); else snprintf(s1, 512, "bl_null()");
         if (n->c) gexpr(f, n->c, s2); else snprintf(s2, 512, "bl_null()");
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_slice(%s, %s, %s, %d);\n", t, a, s1, s2, n->ln);
         snprintf(out, 512, "%s", t);
         break;
@@ -600,13 +600,13 @@ static void gexpr(Fx *f, Node *n, char *out) {
     case N_METHOD: {
         char rv[512], av[24];
         gexpr(f, n->a, rv);
-        tmpname(f, av);
+        tmpname(f, av, sizeof(av));
         bf(&f->body, "BVal %s[%d];\n", av, n->n ? n->n : 1);
         for (i = 0; i < n->n; i++) {
             gexpr(f, n->v[i], a);
             bf(&f->body, "%s[%d] = %s;\n", av, i, a);
         }
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bs(&f->body, "BVal ");
         bs(&f->body, t);
         bs(&f->body, " = bl_method(");
@@ -619,7 +619,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
     }
 
     case N_LIST:
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_newlist();\n", t);
         for (i = 0; i < n->n; i++) {
             gexpr(f, n->v[i], a);
@@ -630,7 +630,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
 
     case N_UN:
         gexpr(f, n->a, a);
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_un(%s, %s, %d);\n", t, bop_name(n->op), a, n->ln);
         snprintf(out, 512, "%s", t);
         break;
@@ -638,7 +638,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
     case N_BIN:
         if (n->op == OP_AND || n->op == OP_OR) {
             gexpr(f, n->a, a);
-            tmpname(f, t);
+            tmpname(f, t, sizeof(t));
             bf(&f->body, "BVal %s;\n", t);
             bf(&f->body, "if (%sbl_truth(%s)) {\n",
                n->op == OP_OR ? "" : "!", a);
@@ -652,7 +652,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
         }
         gexpr(f, n->a, a);
         gexpr(f, n->b, b2);
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_op(%s, %s, %s, %d);\n", t, bop_name(n->op), a, b2, n->ln);
         snprintf(out, 512, "%s", t);
         break;
@@ -660,7 +660,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
     case N_INDEX:
         gexpr(f, n->a, a);
         gexpr(f, n->b, b2);
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_index(%s, %s, %d);\n", t, a, b2, n->ln);
         snprintf(out, 512, "%s", t);
         break;
@@ -668,13 +668,13 @@ static void gexpr(Fx *f, Node *n, char *out) {
     case N_CALL: {
         char fv[32], av[24];
         gexpr(f, n->a, fv);
-        tmpname(f, av);
+        tmpname(f, av, sizeof(av));
         bf(&f->body, "BVal %s[%d];\n", av, n->n ? n->n : 1);
         for (i = 0; i < n->n; i++) {
             gexpr(f, n->v[i], a);
             bf(&f->body, "%s[%d] = %s;\n", av, i, a);
         }
-        tmpname(f, t);
+        tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_call(%s, %s, %d, %d);\n", t, fv, av, n->n, n->ln);
         snprintf(out, 512, "%s", t);
         break;
