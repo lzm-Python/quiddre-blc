@@ -10,8 +10,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#define BL_PID (BL_PID)
-#define BL_RM_DIR(p) BL_RM_DIR(p)
+#define BL_PID ((unsigned long)GetCurrentProcessId())
+#define BL_RM_DIR(p) RemoveDirectoryA(p)
 #else
 #include <unistd.h>
 #include <sys/stat.h>
