@@ -23,3 +23,12 @@
 注意：仓库里的 blc-src/third_party/quickjs/libquickjs.a 是 Windows(MinGW) 版，Linux 上不能直接链接
 （会报 dangerous relocation ... .pdata）。Linux 请自行从 https://bellard.org/quickjs/ 下载源码编译，
 然后把上面的 -I 与库路径指向你编出来的 libquickjs.a。
+
+## 1.7.0 起：Linux 侧已具备的能力
+
+- 线程：`开线程/等线程`（pthread）
+- Web 服务端：`开服务/设页面/停服务`（POSIX socket，端口复用、HTTP/1.1 应答、404 兜底）
+- 取网页：`http://` 走内置 socket 客户端（无外部依赖）；`https://` 运行时 `dlopen("libcurl.so.4")`，系统装了 libcurl 就能用，没装会明确报错
+- 生成的程序链接参数已加 `-ldl`（https 动态加载 libcurl 用）
+
+仍缺（排在 1.7 后续）：图形 `开窗/放字/画布/三维`（X11）。

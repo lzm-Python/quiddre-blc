@@ -1,0 +1,4 @@
+// https 取网页（走系统 libcurl）
+let s = 取网页("https://example.com")
+印("长度：", 长(s))
+印("含 Example Domain：", 查找(s, "Example Domain") > 0)

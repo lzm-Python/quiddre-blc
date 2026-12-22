@@ -2057,6 +2057,307 @@ static BVal n_http_get(BVal *a, int n) {
 }
 #endif
 
+/* ---------------- 1.7.0 Linux 侧：线程 / Web 服务 / 取网页 ---------------- */
+#ifndef _WIN32
+#include <pthread.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <dlfcn.h>
+
+/* --- 数字取值（Windows 侧的同名函数在 _WIN32 包里） --- */
+static int bl_iv(BVal v) {
+    BVal t = n_num(&v, 1);
+    return (int)t.u.n;
+}
+
+/* --- 多线程 --- */
+static pthread_t g_th[64];
+static int g_thn = 0;
+
+static void *bl_th_run(void *p) {
+    BFn *f = (BFn *)p;
+    f->fn(NULL, 0);
+    return NULL;
+}
+
+static BVal n_spawn(BVal *a, int n) {
+    if (n < 1) bl_fail(bl_ln, "开线程() 要给它一个函数");
+    if (a[0].t != BT_FUNC) bl_fail(bl_ln, "开线程() 只认函数，别的类型不行");
+    if (g_thn >= 64) bl_fail(bl_ln, "开线程()：同时最多 64 条线程");
+    if (pthread_create(&g_th[g_thn], NULL, bl_th_run, (void *)a[0].u.f) != 0)
+        bl_fail(bl_ln, "开线程()：线程起不来");
+    g_thn++;
+    return bl_null();
+}
+
+static BVal n_joinall(BVal *a, int n) {
+    int i;
+    (void)a; (void)n;
+    for (i = 0; i < g_thn; i++) pthread_join(g_th[i], NULL);
+    g_thn = 0;
+    return bl_null();
+}
+
+/* --- Web 服务端（POSIX socket） --- */
+#define BL_ROUTE_MAX 32
+static int g_ls = -1;
+static volatile int g_srv_run = 0;
+static pthread_t g_srv_th;
+static int g_srv_has = 0;
+static char g_rp[BL_ROUTE_MAX][128];
+static char *g_rb[BL_ROUTE_MAX];
+static int g_rn = 0;
+
+static void bl_sendall(int c, const char *b, int len) {
+    while (len > 0) {
+        ssize_t k = send(c, b, (size_t)len, MSG_NOSIGNAL);
+        if (k <= 0) return;
+        b += k; len -= (int)k;
+    }
+}
+
+static void bl_req(int c) {
+    char req[2048], path[256], head[512], *body = NULL, *p1, *p2;
+    int got, i, code = 404;
+    got = (int)recv(c, req, sizeof(req) - 1, 0);
+    if (got <= 0) return;
+    req[got] = 0;
+    path[0] = 0;
+    p1 = strchr(req, ' ');
+    if (p1) { p2 = strchr(p1 + 1, ' '); if (p2) { int k = (int)(p2 - p1 - 1); if (k > 255) k = 255; memcpy(path, p1 + 1, k); path[k] = 0; } }
+    for (i = 0; i < g_rn; i++)
+        if (strcmp(g_rp[i], path) == 0) { body = g_rb[i]; code = 200; break; }
+    if (!body) body = "<h1>404</h1><p>B.L. 服务端：没有这个页面</p>";
+    snprintf(head, sizeof(head),
+             "HTTP/1.1 %d %s\r\nContent-Type: text/html; charset=utf-8\r\n"
+             "Content-Length: %d\r\nConnection: close\r\n\r\n",
+             code, code == 200 ? "OK" : "Not Found", (int)strlen(body));
+    bl_sendall(c, head, (int)strlen(head));
+    bl_sendall(c, body, (int)strlen(body));
+}
+
+static void *bl_srv_loop(void *p) {
+    (void)p;
+    while (g_srv_run) {
+        int c = accept(g_ls, NULL, NULL);
+        if (c < 0) break;
+        bl_req(c);
+        close(c);
+    }
+    return NULL;
+}
+
+static BVal n_srv_start(BVal *a, int n) {
+    struct sockaddr_in ad;
+    unsigned short port;
+    int on = 1;
+    if (n < 1) bl_fail(bl_ln, "开服务() 要给它一个端口号");
+    port = (unsigned short)bl_iv(a[0]);
+    if (g_srv_run) bl_fail(bl_ln, "开服务()：已经有一个服务在跑了，先 停服务()");
+    g_ls = socket(AF_INET, SOCK_STREAM, 0);
+    if (g_ls < 0) bl_fail(bl_ln, "开服务()：socket 建不出来");
+    setsockopt(g_ls, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    memset(&ad, 0, sizeof(ad));
+    ad.sin_family = AF_INET;
+    ad.sin_addr.s_addr = INADDR_ANY;
+    ad.sin_port = htons(port);
+    if (bind(g_ls, (struct sockaddr *)&ad, sizeof(ad)) != 0) {
+        close(g_ls); g_ls = -1;
+        bl_fail(bl_ln, "开服务()：端口 %d 被占了或者不能用", (int)port);
+    }
+    if (listen(g_ls, 16) != 0) { close(g_ls); g_ls = -1; bl_fail(bl_ln, "开服务()：监听不上"); }
+    g_srv_run = 1;
+    if (pthread_create(&g_srv_th, NULL, bl_srv_loop, NULL) != 0) {
+        g_srv_run = 0; close(g_ls); g_ls = -1;
+        bl_fail(bl_ln, "开服务()：服务线程起不来");
+    }
+    g_srv_has = 1;
+    return bl_null();
+}
+
+static BVal n_srv_route(BVal *a, int n) {
+    BStr *pp, *bb;
+    char path[128];
+    int k;
+    if (n < 2) bl_fail(bl_ln, "设页面() 要两样：路径 和 内容");
+    if (g_rn >= BL_ROUTE_MAX) bl_fail(bl_ln, "设页面()：最多 %d 个页面", BL_ROUTE_MAX);
+    pp = bl_text(a[0], 0);
+    bb = bl_text(a[1], 0);
+    k = pp->n < 127 ? pp->n : 127;
+    memcpy(path, pp->p, (size_t)k); path[k] = 0;
+    if (path[0] != '/') bl_fail(bl_ln, "设页面()：路径要以 / 开头，比如 \"/\" 或 \"/api\"");
+    snprintf(g_rp[g_rn], sizeof(g_rp[0]), "%s", path);
+    g_rb[g_rn] = (char *)malloc((size_t)bb->n + 1);
+    if (!g_rb[g_rn]) bl_fail(bl_ln, "设页面()：内存不够");
+    memcpy(g_rb[g_rn], bb->p, (size_t)bb->n);
+    g_rb[g_rn][bb->n] = 0;
+    g_rn++;
+    return bl_null();
+}
+
+static BVal n_srv_stop(BVal *a, int n) {
+    int i;
+    (void)a; (void)n;
+    if (g_srv_run) {
+        g_srv_run = 0;
+        shutdown(g_ls, SHUT_RDWR);
+        close(g_ls);
+        g_ls = -1;
+        if (g_srv_has) { pthread_join(g_srv_th, NULL); g_srv_has = 0; }
+    }
+    for (i = 0; i < g_rn; i++) { free(g_rb[i]); g_rb[i] = NULL; }
+    g_rn = 0;
+    return bl_null();
+}
+
+/* --- 取网页：http 走原生 socket，https 借系统的 libcurl（运行时动态加载，不强制依赖） --- */
+struct bl_sink { char *p; size_t n, cap; };
+
+static size_t bl_curl_sink(char *d, size_t sz, size_t nm, void *ud) {
+    struct bl_sink *s = (struct bl_sink *)ud;
+    size_t add = sz * nm;
+    if (s->n + add + 1 > s->cap) {
+        size_t nc = s->cap ? s->cap * 2 : 8192;
+        char *q;
+        while (nc < s->n + add + 1) nc *= 2;
+        q = (char *)realloc(s->p, nc);
+        if (!q) return 0;
+        s->p = q; s->cap = nc;
+    }
+    memcpy(s->p + s->n, d, add);
+    s->n += add;
+    s->p[s->n] = 0;
+    return add;
+}
+
+static int bl_https_curl(const char *url, char **outp, int *outn) {
+    void *h;
+    void *(*c_init)(void);
+    int (*c_setopt)(void *, int, ...);
+    int (*c_perform)(void *);
+    void (*c_cleanup)(void *);
+    struct bl_sink sk;
+    void *eh;
+    int rc;
+    h = dlopen("libcurl.so.4", RTLD_LAZY);
+    if (!h) h = dlopen("libcurl.so", RTLD_LAZY);
+    if (!h) return 0;
+    *(void **)(&c_init) = dlsym(h, "curl_easy_init");
+    *(void **)(&c_setopt) = dlsym(h, "curl_easy_setopt");
+    *(void **)(&c_perform) = dlsym(h, "curl_easy_perform");
+    *(void **)(&c_cleanup) = dlsym(h, "curl_easy_cleanup");
+    if (!c_init || !c_setopt || !c_perform) { dlclose(h); return 0; }
+    sk.p = NULL; sk.n = 0; sk.cap = 0;
+    eh = c_init();
+    if (!eh) { dlclose(h); return 0; }
+    c_setopt(eh, 10002, url);          /* URL */
+    c_setopt(eh, 52, (long)1);         /* FOLLOWLOCATION */
+    c_setopt(eh, 13, (long)20);        /* TIMEOUT 秒 */
+    c_setopt(eh, 99, (long)1);         /* NOSIGNAL */
+    c_setopt(eh, 10102, "");           /* ACCEPT_ENCODING：自动解压 */
+    c_setopt(eh, 10018, "B.L./1.7.0");
+    c_setopt(eh, 20011, (void *)bl_curl_sink);   /* WRITEFUNCTION */
+    c_setopt(eh, 10001, &sk);                    /* WRITEDATA */
+    rc = c_perform(eh);
+    c_cleanup(eh);
+    dlclose(h);
+    if (rc != 0) { free(sk.p); return 0; }
+    if (!sk.p) { sk.p = (char *)malloc(1); if (!sk.p) return 0; sk.p[0] = 0; sk.n = 0; }
+    *outp = sk.p;
+    *outn = (int)sk.n;
+    return 1;
+}
+
+static int bl_http_plain(const char *url, char **outp, int *outn) {
+    char host[256], path[1024];
+    const char *p, *slash;
+    int port = 80, fd, i;
+    struct hostent *he;
+    struct sockaddr_in ad;
+    char req[2048];
+    char *buf, *body;
+    size_t cap = 8192, len = 0;
+    ssize_t got;
+
+    if (strncmp(url, "http://", 7) != 0) return 0;
+    p = url + 7;
+    slash = strchr(p, '/');
+    if (slash) {
+        i = (int)(slash - p);
+        if (i > 255) i = 255;
+        memcpy(host, p, (size_t)i); host[i] = 0;
+        snprintf(path, sizeof(path), "%s", slash);
+    } else {
+        snprintf(host, sizeof(host), "%s", p);
+        snprintf(path, sizeof(path), "/");
+    }
+    {   /* 拆端口 */
+        char *c = strchr(host, ':');
+        if (c) { *c = 0; port = atoi(c + 1); if (port <= 0) port = 80; }
+    }
+    he = gethostbyname(host);
+    if (!he) return 0;
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    memset(&ad, 0, sizeof(ad));
+    ad.sin_family = AF_INET;
+    ad.sin_port = htons((unsigned short)port);
+    memcpy(&ad.sin_addr, he->h_addr_list[0], sizeof(ad.sin_addr));
+    if (connect(fd, (struct sockaddr *)&ad, sizeof(ad)) != 0) { close(fd); return 0; }
+    snprintf(req, sizeof(req),
+             "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: B.L./1.7.0\r\n"
+             "Accept: */*\r\nConnection: close\r\n\r\n", path, host);
+    if (send(fd, req, strlen(req), MSG_NOSIGNAL) <= 0) { close(fd); return 0; }
+    buf = (char *)malloc(cap);
+    if (!buf) { close(fd); return 0; }
+    for (;;) {
+        if (len + 4096 + 1 > cap) {
+            char *q;
+            while (len + 4096 + 1 > cap) cap *= 2;
+            if (cap > 33u * 1024u * 1024u) break;
+            q = (char *)realloc(buf, cap);
+            if (!q) break;
+            buf = q;
+        }
+        got = recv(fd, buf + len, 4096, 0);
+        if (got <= 0) break;
+        len += (size_t)got;
+    }
+    close(fd);
+    buf[len] = 0;
+    body = strstr(buf, "\r\n\r\n");
+    if (body) {
+        size_t off = (size_t)(body + 4 - buf);
+        memmove(buf, body + 4, len - off);
+        len -= off;
+        buf[len] = 0;
+    }
+    *outp = buf;
+    *outn = (int)len;
+    return 1;
+}
+
+static BVal n_http_get(BVal *a, int n) {
+    BStr *u;
+    char url[2048], *buf = NULL;
+    int len = 0, ok = 0;
+    if (n < 1) bl_fail(bl_ln, "取网页() 要给它一个网址");
+    u = bl_text(a[0], 0);
+    { int k = u->n < 2047 ? u->n : 2047; memcpy(url, u->p, (size_t)k); url[k] = 0; }
+    if (strncmp(url, "https://", 8) == 0) ok = bl_https_curl(url, &buf, &len);
+    else ok = bl_http_plain(url, &buf, &len);
+    if (!ok) bl_fail(bl_ln, "取不到 %s（http 连不上，或 https 时系统里没有 libcurl）", url);
+    {
+        BVal out = bl_str(buf, len);
+        free(buf);
+        return out;
+    }
+}
+
+#endif
+
 /* ---------------- 1.5.0 数据库（SQLite，整个程序共用一个库连接） ---------------- */
 #include "sqlite3.h"
 
@@ -2146,11 +2447,12 @@ static BNat NAT[] = {
     {"画线", n_draw_line, 4, 4}, {"line", n_draw_line, 4, 4},
     {"画矩形", n_draw_rect, 4, 4}, {"rect", n_draw_rect, 4, 4},
     {"画圆", n_draw_circle, 3, 3}, {"circle", n_draw_circle, 3, 3},
-    {"开线程", n_spawn, 1, 1}, {"spawn", n_spawn, 1, 1}, {"thread", n_spawn, 1, 1},
-    {"等线程", n_joinall, 0, 0}, {"join", n_joinall, 0, 0},
     {"设三维", n_set3d, 2, 3}, {"set3d", n_set3d, 2, 3},
     {"画三维线", n_line3d, 6, 6}, {"line3d", n_line3d, 6, 6},
     {"画立方体", n_cube3d, 3, 3}, {"cube3d", n_cube3d, 3, 3},
+#else
+    {"开线程", n_spawn, 1, 1}, {"spawn", n_spawn, 1, 1}, {"thread", n_spawn, 1, 1},
+    {"等线程", n_joinall, 0, 0}, {"join", n_joinall, 0, 0},
     {"开服务", n_srv_start, 1, 1}, {"serve", n_srv_start, 1, 1},
     {"设页面", n_srv_route, 2, 2}, {"route", n_srv_route, 2, 2},
     {"停服务", n_srv_stop, 0, 0}, {"stopserve", n_srv_stop, 0, 0},
