@@ -55,8 +55,36 @@ static int self_path(char *out, int cap) {
 #endif
 }
 
+#ifdef _WIN32
+#include <windows.h>
+#include <wchar.h>
+#else
+#include <unistd.h>
+#include <sys/stat.h>
+#endif
+#ifdef _WIN32
+static FILE *bl_fopen_any(const char *path, const char *mode) {
+    wchar_t w[1024], wm[8];
+    FILE *f;
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1023) > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, mode, -1, wm, 7);
+        f = _wfopen(w, wm);
+        if (f) return f;
+    }
+    if (MultiByteToWideChar(CP_ACP, 0, path, -1, w, 1023) > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, mode, -1, wm, 7);
+        f = _wfopen(w, wm);
+        if (f) return f;
+    }
+    return fopen(path, mode);
+}
+#define bl_open(p, m) bl_fopen_any((p), (m))
+#else
+#define bl_open(p, m) fopen((p), (m))
+#endif
+
 static char *read_file(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = bl_open(path, "rb");
     long n;
     char *p;
     size_t got;
@@ -106,7 +134,7 @@ static void base_of(const char *path, char *out, int cap) {
 }
 
 static int exists(const char *p) {
-    FILE *f = fopen(p, "rb");
+    FILE *f = bl_open(p, "rb");
     if (!f) return 0;
     fclose(f);
     return 1;
@@ -318,16 +346,23 @@ int main(int argc, char **argv) {
             snprintf(cfile, sizeof(cfile), "%s.c", base);
         } else {
             char td[600];
+#ifdef _WIN32
             snprintf(td, sizeof(td), "%s\\blc_t%d",
                      getenv("TEMP") ? getenv("TEMP") : ".", (int)GetCurrentProcessId());
             CreateDirectoryA(td, NULL);
-            snprintf(cfile, sizeof(cfile), "%s\\%s.c", td, bv);
+            snprintf(cfile, sizeof(cfile), "%s\\bl_prog.c", td);   /* 1.4.0: 临时文件名固定 ASCII，避开 gcc 读中文路径 */
+#else
+            snprintf(td, sizeof(td), "%s/blc_t%d",
+                     getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
+            mkdir(td, 0700);
+            snprintf(cfile, sizeof(cfile), "%s/bl_prog.c", td);
+#endif
             snprintf(g_tmpdir, sizeof(g_tmpdir), "%s", td);
         }
     }
 
     {
-        FILE *f = fopen(cfile, "wb");
+        FILE *f = bl_open(cfile, "wb");
         if (!f) {
             fprintf(stderr, "写不了文件：%s\n", cfile);
             return 1;
@@ -392,8 +427,13 @@ int main(int argc, char **argv) {
             snprintf(ccq, sizeof(ccq), "%s", cc);
         }
         snprintf(cmd, sizeof(cmd),
-                 "%s -std=c99 -O0 -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\"",
-                 ccq, rtdir, cfile, rtdir, exe);
+#ifdef _WIN32
+                 "%s -std=c99 -O0 -I\"%s\" -I\"%s/third_party/sqlite\" \"%s\" \"%s/blrt.c\" \"%s/third_party/sqlite/libsqlite3.a\" -o \"%s\" -lwinhttp -lws2_32 -luser32 -lgdi32 -lcomctl32",
+                 ccq, rtdir, rtdir, cfile, rtdir, rtdir, exe);
+#else
+                 "%s -std=c99 -O0 -I\"%s\" -I\"%s/third_party/sqlite\" \"%s\" \"%s/blrt.c\" -o \"%s\" -lsqlite3 -lm -lpthread",
+                 ccq, rtdir, rtdir, cfile, rtdir, exe);
+#endif
 
         if (system(cmd) != 0) {
             fprintf(stderr, "gcc 编译失败了，上面是它的报错\n");
@@ -402,8 +442,19 @@ int main(int argc, char **argv) {
     }
 
     printf("编好了：%s\n", exe);
-    if (g_tmpdir[0]) { remove(cfile); RemoveDirectoryA(g_tmpdir); }
+    if (g_tmpdir[0]) {
+            remove(cfile);
+#ifdef _WIN32
+            RemoveDirectoryA(g_tmpdir);
+#else
+            rmdir(g_tmpdir);
+#endif
+        }
     return 0;
 }
+
+
+
+
 
 

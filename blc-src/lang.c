@@ -10,6 +10,13 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#define BL_PID (BL_PID)
+#define BL_RM_DIR(p) BL_RM_DIR(p)
+#else
+#include <unistd.h>
+#include <sys/stat.h>
+#define BL_PID ((unsigned long)getpid())
+#define BL_RM_DIR(p) rmdir(p)
 #endif
 
 #include <stdio.h>
@@ -273,7 +280,7 @@ static int lang_java(const char *self, const char *src, const char *exe,
 
     base_of(src, cls, sizeof(cls));
 
-    snprintf(tmp, sizeof(tmp), "%s\\bl_java_%lu", getenv("TEMP") ? getenv("TEMP") : ".", (unsigned long)GetCurrentProcessId());
+    snprintf(tmp, sizeof(tmp), "%s\\bl_java_%lu", getenv("TEMP") ? getenv("TEMP") : ".", BL_PID);
     mkdir1(tmp);
     join(classes, sizeof(classes), tmp, "classes");
     mkdir1(classes);
@@ -447,7 +454,7 @@ static int lang_asm(const char *cc, const char *src, const char *exe) {
         return 1;
     }
     snprintf(td, sizeof(td), "%s\\bl_asm_%lu",
-             getenv("TEMP") ? getenv("TEMP") : ".", (unsigned long)GetCurrentProcessId());
+             getenv("TEMP") ? getenv("TEMP") : ".", BL_PID);
     mkdir1(td);
     snprintf(obj, sizeof(obj), "%s\\prog.o", td);
 
@@ -456,7 +463,7 @@ static int lang_asm(const char *cc, const char *src, const char *exe) {
     if (system(cmd) != 0) {
         fprintf(stderr, "nasm 汇编失败了，上面是它的报错\n");
         remove(obj);
-        RemoveDirectoryA(td);
+        BL_RM_DIR(td);
         return 1;
     }
     quote_cc(cc, gq, sizeof(gq));
@@ -464,11 +471,11 @@ static int lang_asm(const char *cc, const char *src, const char *exe) {
     if (system(cmd) != 0) {
         fprintf(stderr, "链接失败了，检查汇编里是不是写了 global main、调用约定对不对\n");
         remove(obj);
-        RemoveDirectoryA(td);
+        BL_RM_DIR(td);
         return 1;
     }
     remove(obj);
-    RemoveDirectoryA(td);
+    BL_RM_DIR(td);
     printf("编好了：%s\n", exe);
     printf("  → nasm 出 win64 目标文件，gcc 链接；入口按 main 找，printf 直接 extern 就行\n");
     return 0;
@@ -498,7 +505,7 @@ static int lang_dotnet(const char *src, const char *exe, const char *ext) {
     else lang = "cs";
 
     snprintf(td, sizeof(td), "%s\\bl_dotnet_%lu",
-             getenv("TEMP") ? getenv("TEMP") : ".", (unsigned long)GetCurrentProcessId());
+             getenv("TEMP") ? getenv("TEMP") : ".", BL_PID);
     mkdir1(td);
     snprintf(proj, sizeof(proj), "%s\\app.%sproj", td, lang);
     snprintf(sfile, sizeof(sfile), "%s\\Program.%s", td, lang);

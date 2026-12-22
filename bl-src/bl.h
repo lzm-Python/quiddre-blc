@@ -19,7 +19,7 @@
  * 7=1.1.0（语言 0.2：字典/切片/方法/50 内建函数）8=1.2.0（语言 0.3：文件读写 + 异常）
  * 9=1.3.0（语言 0.4：十种语言的写法） */
 #ifndef BL_STAGE
-#define BL_STAGE 3
+#define BL_STAGE 12
 #endif
 
 #if BL_STAGE == 1
@@ -38,8 +38,14 @@
 #define BL_VERSION "1.1.0"
 #elif BL_STAGE == 8
 #define BL_VERSION "1.2.0"
-#else
+#elif BL_STAGE == 9
 #define BL_VERSION "1.3.0"
+#elif BL_STAGE == 10
+#define BL_VERSION "1.4.0"
+#elif BL_STAGE == 11
+#define BL_VERSION "1.5.0"
+#else
+#define BL_VERSION "1.6.0"
 #endif
 
 /* 语言本体版本，跟编译器版本分开走 */
@@ -267,3 +273,6 @@ Env *bl_global(void);
 int bl_run(const char *src, Env *e, int echo);
 
 #endif
+
+
+

@@ -8,6 +8,7 @@
 #include <time.h>
 #include <wchar.h>
 #ifdef _WIN32
+#include <winsock2.h>
 #include <windows.h>
 #include <direct.h>
 #else
@@ -1633,7 +1634,532 @@ static BVal n_throw(BVal *a, int n) {
     return bl_null();
 }
 
+/* ---------------- 1.4.0 窗口（第一版：开窗 / 放字 / 跑窗口） ---------------- */
+#ifdef _WIN32
+#include <windows.h>
+
+static HWND g_bw = NULL;
+static char g_btitle[256] = "B.L.";
+static char g_btext[2048] = "";
+
+/* 1.5.0 画布：把画过的图形记下来，窗口每次重画时按记录重绘一遍 */
+#define BL_SHAPE_MAX 512
+typedef struct { int t, a, b, c, d; } BShape;
+static BShape g_sh[BL_SHAPE_MAX];
+static int g_shn = 0;
+
+static void bl_paint(HWND h) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(h, &ps);
+    int i;
+    for (i = 0; i < g_shn; i++) {
+        BShape s = g_sh[i];
+        if (s.t == 0) {
+            MoveToEx(dc, s.a, s.b, NULL);
+            LineTo(dc, s.c, s.d);
+        } else if (s.t == 1) {
+            Rectangle(dc, s.a, s.b, s.a + s.c, s.b + s.d);
+        } else if (s.t == 2) {
+            Ellipse(dc, s.a - s.c, s.b - s.c, s.a + s.c, s.b + s.c);
+        }
+    }
+    if (g_btext[0]) {
+        wchar_t wt[2048];
+        if (MultiByteToWideChar(CP_UTF8, 0, g_btext, -1, wt, 2047) > 0)
+            TextOutW(dc, 24, 24, wt, (int)wcslen(wt));
+    }
+    EndPaint(h, &ps);
+}
+
+static int bl_iv(BVal v) {
+    BVal t = n_num(&v, 1);
+    return (int)t.u.n;
+}
+
+static LRESULT CALLBACK bl_wproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT:
+        bl_paint(h);
+        return 0;
+    case WM_CREATE:
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(w) == 2) DestroyWindow(h);
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static void bl_bwindow_create(void) {
+    WNDCLASSEXW wc;
+    HINSTANCE ins = GetModuleHandleW(NULL);
+    wchar_t wt[512];
+    int n;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = bl_wproc;
+    wc.hInstance = ins;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = L"BLWin";
+    RegisterClassExW(&wc);
+    n = MultiByteToWideChar(CP_UTF8, 0, g_btitle, -1, wt, 511);
+    if (n <= 0) wt[0] = 0;
+    g_bw = CreateWindowExW(0, L"BLWin", wt, WS_OVERLAPPEDWINDOW,
+                           CW_USEDEFAULT, CW_USEDEFAULT, 540, 360,
+                           NULL, NULL, ins, NULL);
+    if (!g_bw) bl_fail(bl_ln, "开窗失败");
+}
+
+static BVal n_win_open(BVal *a, int n) {
+    BStr *t;
+    if (n >= 1) {
+        t = bl_text(a[0], 0);
+        snprintf(g_btitle, sizeof(g_btitle), "%s", t->p);
+    }
+    bl_bwindow_create();
+    return bl_null();
+}
+
+static BVal n_win_text(BVal *a, int n) {
+    BStr *t;
+    wchar_t wt[2048];
+    if (n < 1) bl_fail(bl_ln, "放字() 要给它一段文字");
+    t = bl_text(a[0], 0);
+    snprintf(g_btext, sizeof(g_btext), "%s", t->p);
+    if (g_bw) InvalidateRect(g_bw, NULL, TRUE);
+    return bl_null();
+}
+
+static BVal n_draw_clear(BVal *a, int n) {
+    (void)a; (void)n;
+    g_shn = 0;
+    if (g_bw) InvalidateRect(g_bw, NULL, TRUE);
+    return bl_null();
+}
+
+static BVal n_draw_line(BVal *a, int n) {
+    if (n < 4) bl_fail(bl_ln, "画线() 要四个数：x1, y1, x2, y2");
+    if (g_shn < BL_SHAPE_MAX) {
+        BShape s; s.t = 0;
+        s.a = bl_iv(a[0]); s.b = bl_iv(a[1]); s.c = bl_iv(a[2]); s.d = bl_iv(a[3]);
+        g_sh[g_shn++] = s;
+        if (g_bw) InvalidateRect(g_bw, NULL, TRUE);
+    }
+    return bl_null();
+}
+
+static BVal n_draw_rect(BVal *a, int n) {
+    if (n < 4) bl_fail(bl_ln, "画矩形() 要四个数：x, y, 宽, 高");
+    if (g_shn < BL_SHAPE_MAX) {
+        BShape s; s.t = 1;
+        s.a = bl_iv(a[0]); s.b = bl_iv(a[1]); s.c = bl_iv(a[2]); s.d = bl_iv(a[3]);
+        g_sh[g_shn++] = s;
+        if (g_bw) InvalidateRect(g_bw, NULL, TRUE);
+    }
+    return bl_null();
+}
+
+static BVal n_draw_circle(BVal *a, int n) {
+    if (n < 3) bl_fail(bl_ln, "画圆() 要三个数：圆心 x, 圆心 y, 半径");
+    if (g_shn < BL_SHAPE_MAX) {
+        BShape s; s.t = 2;
+        s.a = bl_iv(a[0]); s.b = bl_iv(a[1]); s.c = bl_iv(a[2]); s.d = 0;
+        g_sh[g_shn++] = s;
+        if (g_bw) InvalidateRect(g_bw, NULL, TRUE);
+    }
+    return bl_null();
+}
+
+/* ---------------- 1.5.0 多线程（开线程 / 等线程） ---------------- */
+static HANDLE g_th[64];
+static int g_thn = 0;
+
+static DWORD WINAPI bl_th_run(LPVOID p) {
+    BFn *f = (BFn *)p;
+    f->fn(NULL, 0);
+    return 0;
+}
+
+static BVal n_spawn(BVal *a, int n) {
+    if (n < 1) bl_fail(bl_ln, "开线程() 要给它一个函数");
+    if (a[0].t != BT_FUNC) bl_fail(bl_ln, "开线程() 只认函数，别的类型不行");
+    if (g_thn >= 64) bl_fail(bl_ln, "开线程()：同时最多 64 条线程");
+    g_th[g_thn] = CreateThread(NULL, 0, bl_th_run, (LPVOID)a[0].u.f, 0, NULL);
+    if (!g_th[g_thn]) bl_fail(bl_ln, "开线程()：线程起不来");
+    g_thn++;
+    return bl_null();
+}
+
+static BVal n_joinall(BVal *a, int n) {
+    int i;
+    (void)a; (void)n;
+    if (g_thn > 0) {
+        WaitForMultipleObjects((DWORD)g_thn, g_th, TRUE, INFINITE);
+        for (i = 0; i < g_thn; i++) CloseHandle(g_th[i]);
+        g_thn = 0;
+    }
+    return bl_null();
+}
+
+/* ---------------- 1.6.0 Web 服务端（开服务 / 设页面 / 停服务） ---------------- */
+#ifdef _WIN32
+#define BL_ROUTE_MAX 32
+static SOCKET g_ls = INVALID_SOCKET;
+static volatile int g_srv_run = 0;
+static HANDLE g_srv_th = NULL;
+static char g_rp[BL_ROUTE_MAX][128];
+static char *g_rb[BL_ROUTE_MAX];
+static int g_rn = 0;
+
+static void bl_req(SOCKET c) {
+    char req[2048], path[256], head[512], *body = NULL, *p1, *p2;
+    int got, i, code = 404;
+    got = recv(c, req, sizeof(req) - 1, 0);
+    if (got <= 0) return;
+    req[got] = 0;
+    path[0] = 0;
+    p1 = strchr(req, ' ');
+    if (p1) { p2 = strchr(p1 + 1, ' '); if (p2) { int k = (int)(p2 - p1 - 1); if (k > 255) k = 255; memcpy(path, p1 + 1, k); path[k] = 0; } }
+    for (i = 0; i < g_rn; i++) {
+        if (strcmp(g_rp[i], path) == 0) { body = g_rb[i]; code = 200; break; }
+    }
+    if (!body) body = "<h1>404</h1><p>B.L. 服务端：没有这个页面</p>";
+    snprintf(head, sizeof(head),
+             "HTTP/1.1 %d %s\r\nContent-Type: text/html; charset=utf-8\r\n"
+             "Content-Length: %d\r\nConnection: close\r\n\r\n",
+             code, code == 200 ? "OK" : "Not Found", (int)strlen(body));
+    send(c, head, (int)strlen(head), 0);
+    send(c, body, (int)strlen(body), 0);
+}
+
+static DWORD WINAPI bl_srv_loop(LPVOID p) {
+    (void)p;
+    while (g_srv_run) {
+        SOCKET c = accept(g_ls, NULL, NULL);
+        if (c == INVALID_SOCKET) break;
+        bl_req(c);
+        closesocket(c);
+    }
+    return 0;
+}
+
+static BVal n_srv_start(BVal *a, int n) {
+    struct sockaddr_in ad;
+    unsigned short port;
+    WSADATA wd;
+    if (n < 1) bl_fail(bl_ln, "开服务() 要给它一个端口号");
+    port = (unsigned short)bl_iv(a[0]);
+    if (g_srv_run) bl_fail(bl_ln, "开服务()：已经有一个服务在跑了，先 停服务()");
+    if (WSAStartup(MAKEWORD(2, 2), &wd) != 0) bl_fail(bl_ln, "开服务()：网络库起不来");
+    g_ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (g_ls == INVALID_SOCKET) bl_fail(bl_ln, "开服务()：socket 建不出来");
+    memset(&ad, 0, sizeof(ad));
+    ad.sin_family = AF_INET;
+    ad.sin_addr.s_addr = INADDR_ANY;
+    ad.sin_port = htons(port);
+    if (bind(g_ls, (struct sockaddr *)&ad, sizeof(ad)) != 0)
+        bl_fail(bl_ln, "开服务()：端口 %d 被占了或者不能用", (int)port);
+    if (listen(g_ls, 16) != 0) bl_fail(bl_ln, "开服务()：监听不上");
+    g_srv_run = 1;
+    g_srv_th = CreateThread(NULL, 0, bl_srv_loop, NULL, 0, NULL);
+    if (!g_srv_th) { g_srv_run = 0; bl_fail(bl_ln, "开服务()：服务线程起不来"); }
+    return bl_null();
+}
+
+static BVal n_srv_route(BVal *a, int n) {
+    BStr *pp, *bb;
+    char path[128];
+    int k;
+    if (n < 2) bl_fail(bl_ln, "设页面() 要两样：路径 和 内容");
+    if (g_rn >= BL_ROUTE_MAX) bl_fail(bl_ln, "设页面()：最多 %d 个页面", BL_ROUTE_MAX);
+    pp = bl_text(a[0], 0);
+    bb = bl_text(a[1], 0);
+    k = pp->n < 127 ? pp->n : 127;
+    memcpy(path, pp->p, k); path[k] = 0;
+    if (path[0] != '/') bl_fail(bl_ln, "设页面()：路径要以 / 开头，比如 \"/\" 或 \"/api\"");
+    snprintf(g_rp[g_rn], sizeof(g_rp[0]), "%s", path);
+    g_rb[g_rn] = (char *)malloc((size_t)bb->n + 1);
+    if (!g_rb[g_rn]) bl_fail(bl_ln, "设页面()：内存不够");
+    memcpy(g_rb[g_rn], bb->p, (size_t)bb->n);
+    g_rb[g_rn][bb->n] = 0;
+    g_rn++;
+    return bl_null();
+}
+
+static BVal n_srv_stop(BVal *a, int n) {
+    int i;
+    (void)a; (void)n;
+    if (g_srv_run) {
+        g_srv_run = 0;
+        closesocket(g_ls);
+        g_ls = INVALID_SOCKET;
+        if (g_srv_th) { WaitForSingleObject(g_srv_th, 3000); CloseHandle(g_srv_th); g_srv_th = NULL; }
+    }
+    for (i = 0; i < g_rn; i++) { free(g_rb[i]); g_rb[i] = NULL; }
+    g_rn = 0;
+    return bl_null();
+}
+#endif
+
+/* ---------------- 1.6.0 三维（透视投影 + 旋转立方体线框） ---------------- */
+static double g_camcx = 270, g_camcy = 170, g_camd = 600;
+
+static void bl_proj(double x, double y, double z, int *ox, int *oy) {
+    double s = g_camd / (g_camd + z);
+    if (s < 0.01) s = 0.01;
+    *ox = (int)(g_camcx + x * s);
+    *oy = (int)(g_camcy + y * s);
+}
+
+static void bl_addline(int x1, int y1, int x2, int y2) {
+    if (g_shn < BL_SHAPE_MAX) {
+        BShape s; s.t = 0; s.a = x1; s.b = y1; s.c = x2; s.d = y2;
+        g_sh[g_shn++] = s;
+    }
+}
+
+static BVal n_set3d(BVal *a, int n) {
+    if (n < 2) bl_fail(bl_ln, "设三维() 至少给两项：屏幕中心 x, 屏幕中心 y（第三项是视距）");
+    g_camcx = (double)bl_iv(a[0]);
+    g_camcy = (double)bl_iv(a[1]);
+    if (n >= 3) g_camd = (double)bl_iv(a[2]);
+    if (g_camd < 50) g_camd = 50;
+    return bl_null();
+}
+
+static BVal n_line3d(BVal *a, int n) {
+    int x1, y1, x2, y2;
+    if (n < 6) bl_fail(bl_ln, "画三维线() 要六个数：x1,y1,z1,x2,y2,z2");
+    bl_proj((double)bl_iv(a[0]), (double)bl_iv(a[1]), (double)bl_iv(a[2]), &x1, &y1);
+    bl_proj((double)bl_iv(a[3]), (double)bl_iv(a[4]), (double)bl_iv(a[5]), &x2, &y2);
+    bl_addline(x1, y1, x2, y2);
+    if (g_bw) InvalidateRect(g_bw, NULL, TRUE);
+    return bl_null();
+}
+
+static BVal n_cube3d(BVal *a, int n) {
+    double ax, ay, h, cx, cy, cz, sx, cx2, sy, cy2, sz, cz2;
+    double px[8], py[8], pz[8];
+    int vx[8], vy[8];
+    int edges[12][2] = {{0,1},{1,3},{3,2},{2,0},{4,5},{5,7},{7,6},{6,4},
+                        {0,4},{1,5},{2,6},{3,7}};
+    int i;
+    if (n < 3) bl_fail(bl_ln, "画立方体() 要三项：绕X轴角度, 绕Y轴角度, 半边长");
+    ax = (double)bl_iv(a[0]) * 3.14159265358979 / 180.0;
+    ay = (double)bl_iv(a[1]) * 3.14159265358979 / 180.0;
+    h  = (double)bl_iv(a[2]);
+    sx = sin(ax); cx = cos(ax);
+    sy = sin(ay); cy = cos(ay);
+    for (i = 0; i < 8; i++) {
+        double x = (i & 1) ? h : -h;
+        double y = (i & 2) ? h : -h;
+        double z = (i & 4) ? h : -h;
+        double y1, z1, x2, z2;
+        y1 = y * cx - z * sx;      /* 绕 X 轴转 */
+        z1 = y * sx + z * cx;
+        x2 = x * cy + z1 * sy;     /* 绕 Y 轴转 */
+        z2 = -x * sy + z1 * cy;
+        px[i] = x2; py[i] = y1; pz[i] = z2;
+        (void)cx2; (void)cy2; (void)cz2;
+        bl_proj(px[i], py[i], pz[i], &vx[i], &vy[i]);
+    }
+    for (i = 0; i < 12; i++)
+        bl_addline(vx[edges[i][0]], vy[edges[i][0]], vx[edges[i][1]], vy[edges[i][1]]);
+    if (g_bw) InvalidateRect(g_bw, NULL, TRUE);
+    return bl_null();
+}
+
+static BVal n_win_run(BVal *a, int n) {
+    MSG msg;
+    (void)a; (void)n;
+    if (!g_bw) bl_fail(bl_ln, "跑窗口() 之前要先开窗()");
+    ShowWindow(g_bw, SW_SHOW);
+    UpdateWindow(g_bw);
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    g_bw = NULL;
+    return bl_null();
+}
+#endif
+
+/* ---------------- 1.4.0 网络（第一版：取网页 = WinHTTP GET） ---------------- */
+#ifdef _WIN32
+#include <winhttp.h>
+
+static BVal n_http_get(BVal *a, int n) {
+    BStr *u;
+    wchar_t wu[2048], wh[256], wp[1024];
+    URL_COMPONENTS uc;
+    HINTERNET hs, hc, hr;
+    char *buf, tmp[4096];
+    size_t cap = 8192, len = 0;
+    DWORD got = 0, total = 0;
+    BVal out;
+
+    if (n < 1) bl_fail(bl_ln, "取网页() 要给它一个网址");
+    u = bl_text(a[0], 0);
+    if (MultiByteToWideChar(CP_UTF8, 0, u->p, -1, wu, 2047) <= 0)
+        bl_fail(bl_ln, "网址里有认不出的字符");
+    memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = wh;  uc.dwHostNameLength = 255;
+    uc.lpszUrlPath = wp;   uc.dwUrlPathLength = 1023;
+    if (!WinHttpCrackUrl(wu, 0, 0, &uc)) bl_fail(bl_ln, "网址看不懂：%s", u->p);
+
+    hs = WinHttpOpen(L"B.L./1.4.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hs) bl_fail(bl_ln, "取网页()：WinHTTP 起不来");
+    hc = WinHttpConnect(hs, wh, (INTERNET_PORT)uc.nPort, 0);
+    if (!hc) { WinHttpCloseHandle(hs); bl_fail(bl_ln, "连不上 %s（错误码 %lu）", u->p, (unsigned long)GetLastError()); }
+    hr = WinHttpOpenRequest(hc, L"GET", wp, NULL, WINHTTP_NO_REFERER,
+                            WINHTTP_DEFAULT_ACCEPT_TYPES,
+                            uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+    if (!hr) { WinHttpCloseHandle(hc); WinHttpCloseHandle(hs); bl_fail(bl_ln, "开不了请求（错误码 %lu）", (unsigned long)GetLastError()); }
+    if (!WinHttpSendRequest(hr, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(hr, NULL)) {
+        WinHttpCloseHandle(hr); WinHttpCloseHandle(hc); WinHttpCloseHandle(hs);
+        bl_fail(bl_ln, "取不到 %s（错误码 %lu）", u->p, (unsigned long)GetLastError());
+    }
+
+    buf = (char *)malloc(cap);
+    if (!buf) { WinHttpCloseHandle(hr); WinHttpCloseHandle(hc); WinHttpCloseHandle(hs); bl_fail(bl_ln, "内存不够"); }
+    for (;;) {
+        got = 0;
+        if (!WinHttpReadData(hr, tmp, sizeof(tmp), &got)) break;
+        if (got == 0) break;
+        if (len + got + 1 > cap) {
+            while (len + got + 1 > cap) cap *= 2;
+            buf = (char *)realloc(buf, cap);
+            if (!buf) bl_fail(bl_ln, "内存不够");
+        }
+        memcpy(buf + len, tmp, got);
+        len += got;
+        total += got;
+        if (total > 32u * 1024u * 1024u) break;   /* 32 MB 上限，防止拉爆 */
+    }
+    buf[len] = 0;
+    WinHttpCloseHandle(hr);
+    WinHttpCloseHandle(hc);
+    WinHttpCloseHandle(hs);
+    out = bl_str(buf, (int)len);
+    free(buf);
+    return out;
+}
+#endif
+
+/* ---------------- 1.5.0 数据库（SQLite，整个程序共用一个库连接） ---------------- */
+#include "sqlite3.h"
+
+static sqlite3 *g_db = NULL;
+
+static BVal n_db_open(BVal *a, int n) {
+    BStr *p;
+    if (n < 1) bl_fail(bl_ln, "打开库() 要给它一个文件名");
+    p = bl_text(a[0], 0);
+    if (g_db) { sqlite3_close(g_db); g_db = NULL; }
+    { char pb[512]; int k = p->n < 511 ? p->n : 511; memcpy(pb, p->p, k); pb[k] = 0;
+      if (sqlite3_open(pb, &g_db) != SQLITE_OK) {
+#ifdef _WIN32
+          /* 相对路径在当前目录找不到时，再按 exe 所在目录找一次 */
+          if (!strchr(pb, ':') && strcmp(pb, ":memory:") != 0) {
+              char me[512], full[1024];
+              char *slash;
+              if (GetModuleFileNameA(NULL, me, 511) > 0) {
+                  slash = strrchr(me, '\\');
+                  if (slash) {
+                      *slash = 0;
+                      snprintf(full, sizeof(full), "%s\\%s", me, pb);
+                      if (g_db) { sqlite3_close(g_db); g_db = NULL; }
+                      if (sqlite3_open(full, &g_db) == SQLITE_OK) return bl_null();
+                  }
+              }
+          }
+#endif
+          bl_fail(bl_ln, "打开库失败：%s", g_db ? sqlite3_errmsg(g_db) : "未知原因");
+      }
+    }
+    return bl_null();
+}
+
+static BVal n_db_exec(BVal *a, int n) {
+    BStr *s;
+    char *err = NULL;
+    if (!g_db) bl_fail(bl_ln, "还没打开库，先 打开库(\"文件名\")");
+    if (n < 1) bl_fail(bl_ln, "执行() 要给它一条 SQL");
+    s = bl_text(a[0], 0);
+    if (sqlite3_exec(g_db, s->p, NULL, NULL, &err) != SQLITE_OK) {
+        char msg[512];
+        snprintf(msg, sizeof(msg), "%s", err ? err : "未知错误");
+        sqlite3_free(err);
+        bl_fail(bl_ln, "执行失败：%s", msg);
+    }
+    return bl_num((double)sqlite3_changes(g_db));
+}
+
+static BVal n_db_query(BVal *a, int n) {
+    BStr *s;
+    sqlite3_stmt *st = NULL;
+    BVal rows;
+    int i;
+    if (!g_db) bl_fail(bl_ln, "还没打开库，先 打开库(\"文件名\")");
+    if (n < 1) bl_fail(bl_ln, "查询() 要给它一条 SELECT");
+    s = bl_text(a[0], 0);
+    if (sqlite3_prepare_v2(g_db, s->p, -1, &st, NULL) != SQLITE_OK)
+        bl_fail(bl_ln, "查询失败：%s", sqlite3_errmsg(g_db));
+    rows = bl_newlist();
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        BVal row = bl_newlist();
+        int c = sqlite3_column_count(st);
+        for (i = 0; i < c; i++) {
+            const unsigned char *t = sqlite3_column_text(st, i);
+            if (!t) bl_list_add(row, bl_str("", 0));
+            else bl_list_add(row, bl_str((const char *)t, strlen((const char *)t)));
+        }
+        bl_list_add(rows, row);
+    }
+    sqlite3_finalize(st);
+    return rows;
+}
+
+static BVal n_db_close(BVal *a, int n) {
+    (void)a; (void)n;
+    if (g_db) { sqlite3_close(g_db); g_db = NULL; }
+    return bl_null();
+}
+
 static BNat NAT[] = {
+#ifdef _WIN32
+    {"开窗", n_win_open, 0, 1}, {"openwin", n_win_open, 0, 1},
+    {"放字", n_win_text, 1, 1}, {"puttext", n_win_text, 1, 1},
+    {"跑窗口", n_win_run, 0, 0}, {"runwin", n_win_run, 0, 0},
+    {"清屏", n_draw_clear, 0, 0}, {"clear", n_draw_clear, 0, 0},
+    {"画线", n_draw_line, 4, 4}, {"line", n_draw_line, 4, 4},
+    {"画矩形", n_draw_rect, 4, 4}, {"rect", n_draw_rect, 4, 4},
+    {"画圆", n_draw_circle, 3, 3}, {"circle", n_draw_circle, 3, 3},
+    {"开线程", n_spawn, 1, 1}, {"spawn", n_spawn, 1, 1}, {"thread", n_spawn, 1, 1},
+    {"等线程", n_joinall, 0, 0}, {"join", n_joinall, 0, 0},
+    {"设三维", n_set3d, 2, 3}, {"set3d", n_set3d, 2, 3},
+    {"画三维线", n_line3d, 6, 6}, {"line3d", n_line3d, 6, 6},
+    {"画立方体", n_cube3d, 3, 3}, {"cube3d", n_cube3d, 3, 3},
+    {"开服务", n_srv_start, 1, 1}, {"serve", n_srv_start, 1, 1},
+    {"设页面", n_srv_route, 2, 2}, {"route", n_srv_route, 2, 2},
+    {"停服务", n_srv_stop, 0, 0}, {"stopserve", n_srv_stop, 0, 0},
+    {"取网页", n_http_get, 1, 1}, {"geturl", n_http_get, 1, 1}, {"httpget", n_http_get, 1, 1},
+#endif
+    {"打开库", n_db_open, 1, 1}, {"dbopen", n_db_open, 1, 1},
+    {"执行", n_db_exec, 1, 1}, {"dbexec", n_db_exec, 1, 1},
+    {"查询", n_db_query, 1, 1}, {"dbquery", n_db_query, 1, 1},
+    {"关库", n_db_close, 0, 0}, {"dbclose", n_db_close, 0, 0},
     {"印", n_print, 0, -1}, {"print", n_print, 0, -1},
     {"读", n_input, 0, 1}, {"input", n_input, 0, 1},
     {"长", n_len, 1, 1}, {"len", n_len, 1, 1},
@@ -1744,3 +2270,10 @@ BVal bl_method(BVal recv, const char *name, BVal *a, int n, int ln) {
     free(args);
     return r;
 }
+
+
+
+
+
+
+
