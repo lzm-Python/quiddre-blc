@@ -2691,6 +2691,12 @@ static BNat NAT[] = {
     {"设三维", n_set3d, 2, 3}, {"set3d", n_set3d, 2, 3},
     {"画三维线", n_line3d, 6, 6}, {"line3d", n_line3d, 6, 6},
     {"画立方体", n_cube3d, 3, 3}, {"cube3d", n_cube3d, 3, 3},
+    {"开线程", n_spawn, 1, 1}, {"spawn", n_spawn, 1, 1}, {"thread", n_spawn, 1, 1},
+    {"等线程", n_joinall, 0, 0}, {"join", n_joinall, 0, 0},
+    {"开服务", n_srv_start, 1, 1}, {"serve", n_srv_start, 1, 1},
+    {"设页面", n_srv_route, 2, 2}, {"route", n_srv_route, 2, 2},
+    {"停服务", n_srv_stop, 0, 0}, {"stopserve", n_srv_stop, 0, 0},
+    {"取网页", n_http_get, 1, 1}, {"geturl", n_http_get, 1, 1}, {"httpget", n_http_get, 1, 1},
 #else
     {"开窗", n_win_open, 0, 1}, {"openwin", n_win_open, 0, 1},
     {"放字", n_win_text, 1, 1}, {"puttext", n_win_text, 1, 1},
