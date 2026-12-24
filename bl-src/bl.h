@@ -19,7 +19,7 @@
  * 7=1.1.0（语言 0.2：字典/切片/方法/50 内建函数）8=1.2.0（语言 0.3：文件读写 + 异常）
  * 9=1.3.0（语言 0.4：十种语言的写法） */
 #ifndef BL_STAGE
-#define BL_STAGE 16
+#define BL_STAGE 17
 #endif
 
 #if BL_STAGE == 1
@@ -52,9 +52,14 @@
 #define BL_VERSION "1.7.1"
 #elif BL_STAGE == 15
 #define BL_VERSION "1.7.2"
-#else
+#elif BL_STAGE == 16
 #define BL_VERSION "1.7.3"
+#else
+#define BL_VERSION "1.8.0"
 #endif
+
+/* 这次的输出目标是 QK 的 .qe：codegen 里要据此不写 windows.h */
+extern int g_qe_mode;
 
 /* 语言本体版本，跟编译器版本分开走 */
 #define BL_LANG_VERSION "0.4"

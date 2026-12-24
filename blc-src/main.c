@@ -290,6 +290,7 @@ static void usage(void) {
     printf("  blc 程序.bl -c         只生成 C 源码\n");
     printf("  blc 程序.bl -o 输出名  指定输出文件名\n");
     printf("  blc 程序.bl --cc 路径  指定 gcc\n");
+    printf("  blc 程序.bl -o 名字.qe 编成 QK 的 ring3 程序（ELF64 静态、int 0x80；要 Linux 版 blc 才给链）\n");
 #if BL_STAGE >= 5
     printf("  blc 程序.rs            交给 rustc\n");
     printf("  blc 程序.f90           交给 gfortran\n");
@@ -316,6 +317,7 @@ int main(int argc, char **argv) {
     char *c;
     int only_c = 0;
     int bundle = 0;
+    int qe = 0;   /* 目标是 QK 的 ring3 程序（.qe） */
     const char *javac = "javac";
     char self[1200];
     char rtroot[1200];
@@ -363,6 +365,8 @@ int main(int argc, char **argv) {
             cc = argv[++i];
         } else if (strcmp(argv[i], "--rt") == 0 && i + 1 < argc) {
             rt = argv[++i];
+        } else if (strcmp(argv[i], "-qe") == 0 || strcmp(argv[i], "--qe") == 0) {
+            qe = 1;
         } else if (strcmp(argv[i], "-b") == 0 || strcmp(argv[i], "--bundle") == 0) {
             bundle = 1;
         } else if (strcmp(argv[i], "--javac") == 0 && i + 1 < argc) {
@@ -417,6 +421,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    g_qe_mode = qe;   /* QE 目标：生成 C 里不带 windows.h，跑在 QK 上的程序用不上 */
     c = blc_gen(prog);
     if (g_err || !c) {
         fprintf(stderr, "错误：%s\n", g_msg[0] ? g_msg : "生成失败");
@@ -473,6 +478,12 @@ int main(int argc, char **argv) {
 #endif
     }
 
+    /* 输出名以 .qe 结尾，等价于 --qe：编 QK 的 ring3 程序 */
+    {
+        int len = (int)strlen(exe);
+        if (len > 3 && strcmp(exe + len - 3, ".qe") == 0) qe = 1;
+    }
+
     {
         char rtdir[512];
         char cmd[3000];
@@ -514,6 +525,39 @@ int main(int argc, char **argv) {
         } else {
             snprintf(ccq, sizeof(ccq), "%s", cc);
         }
+        if (qe) {
+            /* .qe 是 QK 的 ring3 程序：ELF64 静态、入口 0x1000000、只靠 int 0x80。
+             * 所以这里既不用宿主 libc，也不链接 blrt.c，换 qk/ 下那套运行时。 */
+#ifdef _WIN32
+            fprintf(stderr, "错误：.qe 要用 ELF64 链接器，Windows 的 MinGW 只能出 PE。\n"
+                            "      两种办法：blc 程序.bl -c 出 C 源码，拿到 QK 源码树里链；\n"
+                            "      或者用 Linux 版 blc 直接出 .qe。\n");
+            return 1;
+#else
+            char qdir[700];
+            snprintf(qdir, sizeof(qdir), "%s/qk", rtdir);
+            if (!exists(qdir)) {
+                char t[800];
+                snprintf(t, sizeof(t), "%s/blc-src/qk", rtdir);
+                if (exists(t)) snprintf(qdir, sizeof(qdir), "%s", t);
+            }
+            {
+                char probe[900];
+                snprintf(probe, sizeof(probe), "%s/blrt_qk.c", qdir);
+                if (!exists(probe)) {
+                    fprintf(stderr, "找不到 QE 运行时：%s/blrt_qk.c\n"
+                                    "把 blc 包里的 qk/ 目录放到 blc 旁边（或 blc-src/ 里）\n", qdir);
+                    return 1;
+                }
+            }
+            snprintf(cmd, sizeof(cmd),
+                     "%s -std=c99 -O2 -ffreestanding -fno-pie -fno-pic -mno-red-zone "
+                     "-fno-stack-protector -nostdlib -I\"%s\" \"%s\" \"%s/crt0.S\" "
+                     "\"%s/qklib.c\" \"%s/blrt_qk.c\" -T \"%s/usr.ld\" -static "
+                     "-z max-page-size=0x1000 -Wl,--build-id=none -o \"%s\"",
+                     ccq, qdir, cfile, qdir, qdir, qdir, qdir, exe);
+#endif
+        } else {
         snprintf(cmd, sizeof(cmd),
 #ifdef _WIN32
                  "%s -std=c99 -O0 -I\"%s\" -I\"%s/third_party/sqlite\" \"%s\" \"%s/blrt.c\" \"%s/third_party/sqlite/libsqlite3.a\" -o \"%s\" -lwinhttp -lws2_32 -luser32 -lgdi32 -lcomctl32",
@@ -522,6 +566,7 @@ int main(int argc, char **argv) {
                  "%s -std=c99 -O0 -I\"%s\" -I\"%s/third_party/sqlite\" -I/usr/include/freetype2 \"%s\" \"%s/blrt.c\" -o \"%s\" -lsqlite3 -lm -lpthread -ldl -lX11 -lXft",
                  ccq, rtdir, rtdir, cfile, rtdir, exe);
 #endif
+        }
 
         bl_mkdirs_for(exe);      /* -o 指到还没建的目录里，先把目录补出来 */
 
@@ -532,6 +577,9 @@ int main(int argc, char **argv) {
     }
 
     printf("编好了：%s\n", exe);
+    if (qe) {
+        printf("这是 QK 的 ring3 程序：放进 QFS 盘（tools/mkfs_qfs.py）或者控制台 run 名字.qe 就能跑\n");
+    }
     if (g_tmpdir[0]) {
             remove(cfile);
 #ifdef _WIN32

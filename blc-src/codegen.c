@@ -13,6 +13,8 @@
 #include "bl.h"
 #include <stdarg.h>
 
+int g_qe_mode = 0;   /* 1 = 出 .qe，不写 windows.h */
+
 /* ---------------- 缓冲 ---------------- */
 
 typedef struct {
@@ -845,7 +847,7 @@ char *blc_gen(Node *prog) {
         bs(&out, "/* 这个文件由 B.L. 编译器自动生成，别手改，改 .bl 再重新编 */\n");
         bs(&out, "#include \"blrt.h\"\n");
 #ifdef _WIN32
-        bs(&out, "#include <windows.h>\n");
+        if (!g_qe_mode) bs(&out, "#include <windows.h>\n");
 #endif
         bs(&out, "\n");
         if (gvars.p) bs(&out, gvars.p);
