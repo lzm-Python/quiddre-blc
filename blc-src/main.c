@@ -291,6 +291,7 @@ static void usage(void) {
     printf("  blc 程序.bl -o 输出名  指定输出文件名\n");
     printf("  blc 程序.bl --cc 路径  指定 gcc\n");
     printf("  blc 程序.bl -o 名字.qe 编成 QK 的 ring3 程序（ELF64 静态、int 0x80；要 Linux 版 blc 才给链）\n");
+    printf("  blc 程序.bl --arch arm64  出 aarch64 的静态 ELF（Termux / 树莓派用；窗口和数据库这一版没带）\n");
     printf("  blc 程序.bl -o 名字.so 编成动态库（-so 等同）；.dll 也行，宿主用 bl_lib_call 拿文本调\n");
 #if BL_STAGE >= 5
     printf("  blc 程序.rs            交给 rustc\n");
@@ -358,6 +359,7 @@ int main(int argc, char **argv) {
     int bundle = 0;
     int qe = 0;   /* 目标是 QK 的 ring3 程序（.qe） */
     int lib = 0;  /* 目标是动态库（.so/.dll） */
+    int arm64 = 0; /* --arch arm64：出 aarch64 的静态 ELF（给 Termux / 树莓派） */
     const char *javac = "javac";
     char self[1200];
     char rtroot[1200];
@@ -407,6 +409,14 @@ int main(int argc, char **argv) {
             rt = argv[++i];
         } else if (strcmp(argv[i], "-qe") == 0 || strcmp(argv[i], "--qe") == 0) {
             qe = 1;
+        } else if (strcmp(argv[i], "--arch") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (strcmp(v, "arm64") == 0 || strcmp(v, "aarch64") == 0) arm64 = 1;
+            else if (strcmp(v, "x64") == 0 || strcmp(v, "x86_64") == 0 || strcmp(v, "auto") == 0) arm64 = 0;
+            else {
+                fprintf(stderr, "错误：--arch 只认 arm64（或 x64 表示本机）。\n");
+                return 1;
+            }
         } else if (strcmp(argv[i], "-so") == 0 || strcmp(argv[i], "--so") == 0 ||
                    strcmp(argv[i], "-lib") == 0 || strcmp(argv[i], "--lib") == 0) {
             lib = 1;
@@ -472,6 +482,15 @@ int main(int argc, char **argv) {
         if (ol > 3 && strcmp(out_name + ol - 3, ".so") == 0) lib = 1;
         if (ol > 4 && strcmp(out_name + ol - 4, ".dll") == 0) lib = 1;
     }
+#ifdef _WIN32
+    if (arm64) {
+        fprintf(stderr, "错误：Windows 版 blc 里没有 aarch64 交叉编译器，出不了 arm64 程序。\n"
+                        "      用 Linux 版 blc（它带 aarch64-linux-gnu-gcc）。\n");
+        return 1;
+    }
+#else
+    if (arm64 && strcmp(cc, "gcc") == 0) cc = "aarch64-linux-gnu-gcc";
+#endif
     if (lib && qe) {
         fprintf(stderr, "错误：--so 和 --qe 不能同时用，一个是宿主库，一个是 QK 程序。\n");
         return 1;
@@ -619,6 +638,10 @@ int main(int argc, char **argv) {
                      "-z max-page-size=0x1000 -Wl,--build-id=none -o \"%s\"",
                      ccq, qdir, cfile, qdir, qdir, qdir, qdir, exe);
 #endif
+        } else if (lib && arm64) {
+        snprintf(cmd, sizeof(cmd),
+                 "%s -std=c99 -O0 -fPIC -shared -DBL_NO_GUI -DBL_NO_DB -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\" -lm -lpthread -ldl",
+                 ccq, rtdir, cfile, rtdir, exe);
         } else if (lib) {
         /* 动态库：PIC + -shared，符号靠生成 C 里的 BL_EXPORT 导出去 */
         snprintf(cmd, sizeof(cmd),
@@ -629,6 +652,11 @@ int main(int argc, char **argv) {
                  "%s -std=c99 -O0 -fPIC -shared -I\"%s\" -I\"%s/third_party/sqlite\" -I/usr/include/freetype2 \"%s\" \"%s/blrt.c\" -o \"%s\" -lsqlite3 -lm -lpthread -ldl -lX11 -lXft",
                  ccq, rtdir, rtdir, cfile, rtdir, exe);
 #endif
+        } else if (arm64) {
+        /* aarch64：没有 X11 头、没有 aarch64 的 sqlite3，窗口/数据库那一套编掉，静态链接 */
+        snprintf(cmd, sizeof(cmd),
+                 "%s -std=c99 -O0 -DBL_NO_GUI -DBL_NO_DB -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\" -static -lm -lpthread -ldl",
+                 ccq, rtdir, cfile, rtdir, exe);
         } else {
         snprintf(cmd, sizeof(cmd),
 #ifdef _WIN32
@@ -652,6 +680,9 @@ int main(int argc, char **argv) {
     printf("编好了：%s\n", exe);
     if (lib) {
         printf("这是动态库：宿主用 bl_lib_version / bl_lib_count / bl_lib_name / bl_lib_call 这几个出口调\n");
+    }
+    if (arm64 && !lib) {
+        printf("这是 aarch64 的静态程序：拷到 Termux / 树莓派 / 手机上 ./名字 就能跑（窗口、数据库这一版没带）\n");
     }
     if (qe) {
         printf("这是 QK 的 ring3 程序：放进 QFS 盘（tools/mkfs_qfs.py）或者控制台 run 名字.qe 就能跑\n");

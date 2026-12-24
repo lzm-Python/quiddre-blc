@@ -2101,6 +2101,8 @@ static BVal n_joinall(BVal *a, int n) {
 }
 
 /* --- 图形（X11 + Xft 文字） --- */
+#ifndef BL_NO_GUI
+/* 交叉编（比如 aarch64）时没有 X11 头，就整段编掉，下面给一套只报错的空壳 */
 #include <X11/Xlib.h>
 #include <X11/Xft/Xft.h>
 #include <locale.h>
@@ -2340,6 +2342,19 @@ static BVal n_cube3d(BVal *a, int n) {
     bl_x_repaint();
     return bl_null();
 }
+
+#else
+static BVal n_win_open(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_win_text(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_win_run(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_draw_clear(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_draw_line(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_draw_rect(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_draw_circle(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_set3d(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带三维（BL_NO_GUI）"); return bl_null(); }
+static BVal n_line3d(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带三维（BL_NO_GUI）"); return bl_null(); }
+static BVal n_cube3d(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带三维（BL_NO_GUI）"); return bl_null(); }
+#endif
 
 /* --- Web 服务端（POSIX socket） --- */
 #define BL_ROUTE_MAX 32
@@ -2599,6 +2614,7 @@ static BVal n_http_get(BVal *a, int n) {
 
 #endif
 
+#ifndef BL_NO_DB
 /* ---------------- 1.5.0 数据库（SQLite，整个程序共用一个库连接） ---------------- */
 #include "sqlite3.h"
 
@@ -2678,6 +2694,13 @@ static BVal n_db_close(BVal *a, int n) {
     if (g_db) { sqlite3_close(g_db); g_db = NULL; }
     return bl_null();
 }
+
+#else
+static BVal n_db_open(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带数据库（BL_NO_DB）"); return bl_null(); }
+static BVal n_db_exec(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带数据库（BL_NO_DB）"); return bl_null(); }
+static BVal n_db_query(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带数据库（BL_NO_DB）"); return bl_null(); }
+static BVal n_db_close(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带数据库（BL_NO_DB）"); return bl_null(); }
+#endif
 
 static BNat NAT[] = {
 #ifdef _WIN32
