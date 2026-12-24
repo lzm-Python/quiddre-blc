@@ -2836,3 +2836,37 @@ BVal bl_method(BVal recv, const char *name, BVal *a, int n, int ln) {
 
 
 
+
+/* ---------------- 动态库出口（1.9.0） ----------------
+ * blc --so 生成的那份 C 里，会拿这两个函数跟宿主交换值：
+ * 宿主传进来的是文本，拿回去的也是文本，中间怎么转由这里说了算。
+ * 放在文件最后，是为了不动 QE 生成脚本里按行号抠的那一段。 */
+
+char *bl_text_c(BVal v) {
+    BStr *s = bl_text(v, 0);
+    char *p;
+    if (!s) return 0;
+    p = (char *)malloc((size_t)s->n + 1);
+    if (!p) return 0;
+    if (s->n > 0) memcpy(p, s->p, (size_t)s->n);
+    p[s->n] = 0;
+    return p;
+}
+
+/* 看着像个数就当数，否则原样当字符串——空串是空串，不是 null */
+BVal bl_from_text(const char *p, int n) {
+    char tmp[64];
+    char *end;
+    double d;
+    if (!p) return bl_str("", 0);
+    while (n > 0 && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) { p++; n--; }
+    while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\r' || p[n - 1] == '\n')) n--;
+    if (n > 0 && n < (int)sizeof(tmp)) {
+        memcpy(tmp, p, (size_t)n);
+        tmp[n] = 0;
+        end = 0;
+        d = strtod(tmp, &end);
+        if (end && end == tmp + n) return bl_num(d);
+    }
+    return bl_str(p, n);
+}

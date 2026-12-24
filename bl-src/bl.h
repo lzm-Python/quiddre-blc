@@ -19,7 +19,7 @@
  * 7=1.1.0（语言 0.2：字典/切片/方法/50 内建函数）8=1.2.0（语言 0.3：文件读写 + 异常）
  * 9=1.3.0（语言 0.4：十种语言的写法） */
 #ifndef BL_STAGE
-#define BL_STAGE 17
+#define BL_STAGE 18
 #endif
 
 #if BL_STAGE == 1
@@ -54,12 +54,23 @@
 #define BL_VERSION "1.7.2"
 #elif BL_STAGE == 16
 #define BL_VERSION "1.7.3"
-#else
+#elif BL_STAGE == 17
 #define BL_VERSION "1.8.0"
+#else
+#define BL_VERSION "1.9.0"
 #endif
 
 /* 这次的输出目标是 QK 的 .qe：codegen 里要据此不写 windows.h */
 extern int g_qe_mode;
+
+/* 这次出的是动态库（.so/.dll）：codegen 里不写 main，改成可被宿主调用的出口 */
+extern int g_lib_mode;
+
+/* 生成后读顶层 func 清单（main.c 出完 .so/.dll 打给人看用） */
+int bl_fn_count(void);
+const char *bl_fn_name(int i);
+int bl_fn_arity(int i);
+int bl_fn_need(int i);
 
 /* 语言本体版本，跟编译器版本分开走 */
 #define BL_LANG_VERSION "0.4"

@@ -131,4 +131,9 @@ BVal bl_method(BVal recv, const char *name, BVal *a, int n, int ln);
 /* 打印 */
 void bl_print_val(BVal v, int quote);
 
+/* 动态库出口用：值 -> 以 0 结尾的文本（malloc 出来，调用方 free）；
+   文本 -> 值（看着像数字就当数字，否则当字符串） */
+char *bl_text_c(BVal v);
+BVal bl_from_text(const char *p, int n);
+
 #endif

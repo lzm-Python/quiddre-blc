@@ -291,6 +291,7 @@ static void usage(void) {
     printf("  blc 程序.bl -o 输出名  指定输出文件名\n");
     printf("  blc 程序.bl --cc 路径  指定 gcc\n");
     printf("  blc 程序.bl -o 名字.qe 编成 QK 的 ring3 程序（ELF64 静态、int 0x80；要 Linux 版 blc 才给链）\n");
+    printf("  blc 程序.bl -o 名字.so 编成动态库（-so 等同）；.dll 也行，宿主用 bl_lib_call 拿文本调\n");
 #if BL_STAGE >= 5
     printf("  blc 程序.rs            交给 rustc\n");
     printf("  blc 程序.f90           交给 gfortran\n");
@@ -302,6 +303,44 @@ static void usage(void) {
 #if BL_STAGE >= 3
     printf("  blc 程序.java --javac 路径  指定 javac\n");
 #endif
+}
+
+/* 出完动态库，把导出的函数名罗列出来，顺手生成一份 .h 给宿主用 */
+static void bl_export_dll(const char *exe, const char *cfile) {
+    FILE *h;
+    char hdr[700];
+    int nn = bl_fn_count();
+    int i;
+
+    (void)cfile;
+    printf("这个库里能调的函数：");
+    for (i = 0; i < nn; i++) printf("%s%s（%d 个参数）", i ? "、" : "", bl_fn_name(i), bl_fn_arity(i));
+    printf("%s", nn ? "\n" : "（一个都没有，.bl 里没有顶层 func）\n");
+
+    snprintf(hdr, sizeof(hdr), "%s.h", exe);
+    h = bl_open(hdr, "wb");
+    if (!h) return;
+    fprintf(h, "/* B.L. 动态库的出口，blc 自动生成，别手改 */\n");
+    fprintf(h, "#ifndef BL_LIB_H\n#define BL_LIB_H\n\n");
+    fprintf(h, "const char *bl_lib_version(void);   /* 编译器版本，比如 \"1.9.0\" */\n");
+    fprintf(h, "int bl_lib_count(void);             /* 库里函数的个数 */\n");
+    fprintf(h, "const char *bl_lib_name(int i);     /* 第 i 个函数叫什么 */\n");
+    fprintf(h, "int bl_lib_arity(int i);            /* 它最多几个参数 */\n");
+    fprintf(h, "int bl_lib_need(int i);             /* 它最少几个参数（有默认值的可以少给） */\n");
+    fprintf(h, "const char *bl_lib_error(void);     /* 上一次出错的原因，出错了才去看 */\n");
+    fprintf(h, "int bl_lib_run(void);               /* 跑一遍 .bl 的顶层语句，0 成功，1 出错，2 已经跑过 */\n");
+    fprintf(h, "char *bl_lib_call(const char *fn, int argc, const char *const *argv);\n");
+    fprintf(h, "                                    /* 调函数：参数和返回值都是文本，出错回 0，用 bl_lib_free 放 */\n");
+    fprintf(h, "void bl_lib_free(void *p);\n\n");
+    fprintf(h, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n");
+    for (i = 0; i < nn; i++) {
+        fprintf(h, "/* 能用文本调的函数：%s（%d 个参数，最少 %d 个） */\n",
+                bl_fn_name(i), bl_fn_arity(i), bl_fn_need(i));
+    }
+    fprintf(h, "#ifdef __cplusplus\n}\n#endif\n");
+    fprintf(h, "#endif\n");
+    fclose(h);
+    printf("顺手写了份头文件：%s\n", hdr);
 }
 
 int main(int argc, char **argv) {
@@ -318,6 +357,7 @@ int main(int argc, char **argv) {
     int only_c = 0;
     int bundle = 0;
     int qe = 0;   /* 目标是 QK 的 ring3 程序（.qe） */
+    int lib = 0;  /* 目标是动态库（.so/.dll） */
     const char *javac = "javac";
     char self[1200];
     char rtroot[1200];
@@ -367,6 +407,9 @@ int main(int argc, char **argv) {
             rt = argv[++i];
         } else if (strcmp(argv[i], "-qe") == 0 || strcmp(argv[i], "--qe") == 0) {
             qe = 1;
+        } else if (strcmp(argv[i], "-so") == 0 || strcmp(argv[i], "--so") == 0 ||
+                   strcmp(argv[i], "-lib") == 0 || strcmp(argv[i], "--lib") == 0) {
+            lib = 1;
         } else if (strcmp(argv[i], "-b") == 0 || strcmp(argv[i], "--bundle") == 0) {
             bundle = 1;
         } else if (strcmp(argv[i], "--javac") == 0 && i + 1 < argc) {
@@ -422,6 +465,19 @@ int main(int argc, char **argv) {
     }
 
     g_qe_mode = qe;   /* QE 目标：生成 C 里不带 windows.h，跑在 QK 上的程序用不上 */
+    /* 输出名的后缀得在看生成之前就认出来，不然 codegen 不知道要写哪种出口 */
+    if (out_name) {
+        int ol = (int)strlen(out_name);
+        if (ol > 3 && strcmp(out_name + ol - 3, ".qe") == 0) qe = 1;
+        if (ol > 3 && strcmp(out_name + ol - 3, ".so") == 0) lib = 1;
+        if (ol > 4 && strcmp(out_name + ol - 4, ".dll") == 0) lib = 1;
+    }
+    if (lib && qe) {
+        fprintf(stderr, "错误：--so 和 --qe 不能同时用，一个是宿主库，一个是 QK 程序。\n");
+        return 1;
+    }
+    g_qe_mode = qe;
+    g_lib_mode = lib;
     c = blc_gen(prog);
     if (g_err || !c) {
         fprintf(stderr, "错误：%s\n", g_msg[0] ? g_msg : "生成失败");
@@ -482,6 +538,12 @@ int main(int argc, char **argv) {
     {
         int len = (int)strlen(exe);
         if (len > 3 && strcmp(exe + len - 3, ".qe") == 0) qe = 1;
+    }
+    /* 输出名以 .so / .dll 结尾，等价于 --so：出动态库 */
+    {
+        int len = (int)strlen(exe);
+        if (len > 3 && strcmp(exe + len - 3, ".so") == 0) lib = 1;
+        if (len > 4 && strcmp(exe + len - 4, ".dll") == 0) lib = 1;
     }
 
     {
@@ -557,6 +619,16 @@ int main(int argc, char **argv) {
                      "-z max-page-size=0x1000 -Wl,--build-id=none -o \"%s\"",
                      ccq, qdir, cfile, qdir, qdir, qdir, qdir, exe);
 #endif
+        } else if (lib) {
+        /* 动态库：PIC + -shared，符号靠生成 C 里的 BL_EXPORT 导出去 */
+        snprintf(cmd, sizeof(cmd),
+#ifdef _WIN32
+                 "%s -std=c99 -O0 -shared -I\"%s\" -I\"%s/third_party/sqlite\" \"%s\" \"%s/blrt.c\" \"%s/third_party/sqlite/libsqlite3.a\" -o \"%s\" -lwinhttp -lws2_32 -luser32 -lgdi32 -lcomctl32 -static-libgcc",
+                 ccq, rtdir, rtdir, cfile, rtdir, rtdir, exe);
+#else
+                 "%s -std=c99 -O0 -fPIC -shared -I\"%s\" -I\"%s/third_party/sqlite\" -I/usr/include/freetype2 \"%s\" \"%s/blrt.c\" -o \"%s\" -lsqlite3 -lm -lpthread -ldl -lX11 -lXft",
+                 ccq, rtdir, rtdir, cfile, rtdir, exe);
+#endif
         } else {
         snprintf(cmd, sizeof(cmd),
 #ifdef _WIN32
@@ -576,7 +648,11 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (lib) bl_export_dll(exe, cfile);
     printf("编好了：%s\n", exe);
+    if (lib) {
+        printf("这是动态库：宿主用 bl_lib_version / bl_lib_count / bl_lib_name / bl_lib_call 这几个出口调\n");
+    }
     if (qe) {
         printf("这是 QK 的 ring3 程序：放进 QFS 盘（tools/mkfs_qfs.py）或者控制台 run 名字.qe 就能跑\n");
     }

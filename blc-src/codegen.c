@@ -14,6 +14,7 @@
 #include <stdarg.h>
 
 int g_qe_mode = 0;   /* 1 = 出 .qe，不写 windows.h */
+int g_lib_mode = 0;  /* 1 = 出 .so/.dll，不写 main，改成可被宿主调的出口 */
 
 /* ---------------- 缓冲 ---------------- */
 
@@ -815,7 +816,8 @@ char *blc_gen(Node *prog) {
         gblock(&f, prog);
         if (g_err) return NULL;
 
-        bs(&mainb, "int main(void) {\n");
+        if (g_lib_mode) bs(&mainb, "static int bl_body(void) {\n");
+        else bs(&mainb, "int main(void) {\n");
 #ifdef _WIN32
         bs(&mainb, "    SetConsoleOutputCP(65001);\n");
         bs(&mainb, "    SetConsoleCP(65001);\n");
@@ -840,6 +842,75 @@ char *blc_gen(Node *prog) {
         bs(&mainb, "    return 0;\n}\n");
     }
 
+    /* 动态库出口：宿主拿字符串进来、拿字符串回去，参数个数和错误都当场告诉他 */
+    if (g_lib_mode) {
+        int j2;
+        bs(&mainb, "\n/* ---- 动态库出口（blc --so 生成，别手改） ---- */\n");
+        bs(&mainb, "#if defined(_WIN32)\n#define BL_EXPORT __declspec(dllexport)\n");
+        bs(&mainb, "#else\n#define BL_EXPORT __attribute__((visibility(\"default\")))\n#endif\n\n");
+        bs(&mainb, "typedef struct { const char *nm; BFnPtr fn; int np; int nreq; } BLExp;\n");
+        bs(&mainb, "static const BLExp bl_exp_tab[] = {\n");
+        for (j2 = 0; j2 < NGF; j2++) {
+            char fm[4096];
+            int k2, req = 0;
+            mangle(GF[j2].nm, fm, sizeof(fm));
+            for (k2 = 0; k2 < GF[j2].nd->n; k2++) if (!GF[j2].nd->v[k2]->a) req++;
+            bs(&mainb, "    { ");
+            cstr(&mainb, GF[j2].nm, (int)strlen(GF[j2].nm));
+            bf(&mainb, ", fn_%s, %d, %d },\n", fm, GF[j2].nd->n, req);
+        }
+        bs(&mainb, "    { 0, 0, 0, 0 }\n};\n\n");
+        bs(&mainb, "static char bl_exp_err[1200];\n");
+        bs(&mainb, "static int bl_exp_hit = 0;\n\n");
+        bs(&mainb, "static void bl_exp_seterr(const char *m) {\n");
+        bs(&mainb, "    snprintf(bl_exp_err, sizeof(bl_exp_err), \"%s\", m ? m : \"\");\n}\n\n");
+        bs(&mainb, "BL_EXPORT const char *bl_lib_version(void) { return ");
+        cstr(&mainb, BL_VERSION, (int)strlen(BL_VERSION));
+        bs(&mainb, "; }\n");
+        bs(&mainb, "BL_EXPORT int bl_lib_count(void) { return (int)(sizeof(bl_exp_tab) / sizeof(bl_exp_tab[0]) - 1); }\n");
+        bs(&mainb, "BL_EXPORT const char *bl_lib_name(int i) { return (i >= 0 && i < bl_lib_count()) ? bl_exp_tab[i].nm : 0; }\n");
+        bs(&mainb, "BL_EXPORT int bl_lib_arity(int i) { return (i >= 0 && i < bl_lib_count()) ? bl_exp_tab[i].np : -1; }\n");
+        bs(&mainb, "BL_EXPORT int bl_lib_need(int i) { return (i >= 0 && i < bl_lib_count()) ? bl_exp_tab[i].nreq : -1; }\n");
+        bs(&mainb, "BL_EXPORT const char *bl_lib_error(void) { return bl_exp_err; }\n");
+        bs(&mainb, "BL_EXPORT void bl_lib_free(void *p) { if (p) free(p); }\n\n");
+        bs(&mainb, "/* 跑一遍 .bl 里的顶层语句（只会跑一次），0 成功 */\n");
+        bs(&mainb, "BL_EXPORT int bl_lib_run(void) {\n");
+        bs(&mainb, "    int lv; jmp_buf *jb;\n");
+        bs(&mainb, "    bl_exp_err[0] = 0;\n");
+        bs(&mainb, "    if (bl_exp_hit) { bl_exp_seterr(\"这个库已经跑过一遍了\"); return 2; }\n");
+        bs(&mainb, "    bl_exp_hit = 1;\n");
+        bs(&mainb, "    lv = bl_try_enter(); jb = bl_try_buf();\n");
+        bs(&mainb, "    if (setjmp(*jb)) { bl_try_leave(lv); bl_exp_seterr(bl_try_msg()); return 1; }\n");
+        bs(&mainb, "    bl_body();\n");
+        bs(&mainb, "    bl_try_leave(lv);\n");
+        bs(&mainb, "    return 0;\n}\n\n");
+        bs(&mainb, "/* 调一个函数：参数全当文本，返回值也是文本（blc 的 bl_lib_free 放）*/\n");
+        bs(&mainb, "BL_EXPORT char *bl_lib_call(const char *fn, int argc, const char *const *argv) {\n");
+        bs(&mainb, "    const BLExp *e = 0; BVal *volatile a; BVal r; char *out; int i, lv; jmp_buf *jb;\n");
+        bs(&mainb, "    bl_exp_err[0] = 0;\n");
+        bs(&mainb, "    if (!fn) { bl_exp_seterr(\"没给函数名\"); return 0; }\n");
+        bs(&mainb, "    for (i = 0; i < bl_lib_count(); i++)\n");
+        bs(&mainb, "        if (strcmp(bl_exp_tab[i].nm, fn) == 0) { e = &bl_exp_tab[i]; break; }\n");
+        bs(&mainb, "    if (!e) { snprintf(bl_exp_err, sizeof(bl_exp_err), \"没有这个函数：%s\", fn); return 0; }\n");
+        bs(&mainb, "    if (argc < e->nreq || argc > e->np) {\n");
+        bs(&mainb, "        snprintf(bl_exp_err, sizeof(bl_exp_err), \"%s 要 %d~%d 个参数，给了 %d 个\", fn, e->nreq, e->np, argc);\n");
+        bs(&mainb, "        return 0; }\n");
+        bs(&mainb, "    a = (BVal *)malloc(sizeof(BVal) * (size_t)(argc > 0 ? argc : 1));\n");
+        bs(&mainb, "    if (!a) { bl_exp_seterr(\"内存不够\"); return 0; }\n");
+        bs(&mainb, "    for (i = 0; i < argc; i++) {\n");
+        bs(&mainb, "        const char *p = (argv && argv[i]) ? argv[i] : \"\";\n");
+        bs(&mainb, "        a[i] = bl_from_text(p, (int)strlen(p));\n");
+        bs(&mainb, "    }\n");
+        bs(&mainb, "    lv = bl_try_enter(); jb = bl_try_buf();\n");
+        bs(&mainb, "    if (setjmp(*jb)) { bl_try_leave(lv); free((void *)a); bl_exp_seterr(bl_try_msg()); return 0; }\n");
+        bs(&mainb, "    r = e->fn((BVal *)a, argc);\n");
+        bs(&mainb, "    bl_try_leave(lv);\n");
+        bs(&mainb, "    free((void *)a);\n");
+        bs(&mainb, "    out = bl_text_c(r);\n");
+        bs(&mainb, "    if (!out) { bl_exp_seterr(\"结果转文本失败\"); return 0; }\n");
+        bs(&mainb, "    return out;\n}\n");
+    }
+
     /* 拼成一份完整 C 文件 */
     {
         Buf out;
@@ -858,4 +929,15 @@ char *blc_gen(Node *prog) {
         bs(&out, mainb.p ? mainb.p : "");
         return out.p;
     }
+}
+
+/* 出完动态库，main.c 要拿这份清单去打出来给人看，所以开个口子读 GF */
+int bl_fn_count(void) { return NGF; }
+const char *bl_fn_name(int i) { return (i >= 0 && i < NGF) ? GF[i].nm : 0; }
+int bl_fn_arity(int i) { return (i >= 0 && i < NGF) ? GF[i].nd->n : -1; }
+int bl_fn_need(int i) {
+    int k, n = 0;
+    if (i < 0 || i >= NGF) return -1;
+    for (k = 0; k < GF[i].nd->n; k++) if (!GF[i].nd->v[k]->a) n++;
+    return n;
 }
