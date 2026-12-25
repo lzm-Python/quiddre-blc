@@ -59,7 +59,7 @@
 #elif BL_STAGE == 18
 #define BL_VERSION "1.9.0"
 #else
-#define BL_VERSION "1.9.1"
+#define BL_VERSION "1.9.2"
 #endif
 
 /* 这次的输出目标是 QK 的 .qe：codegen 里要据此不写 windows.h */

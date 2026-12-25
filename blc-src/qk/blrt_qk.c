@@ -1380,6 +1380,333 @@ static BVal n_throw(BVal *a, int n) {
 
 /* ---------------- 内置函数表（QE 版：只留不碰文件、网络、窗口的那些） ---------------- */
 
+/* ---------------- 1.9.2 QE 专属：文件 / 画布 ----------------
+ * QK 0.2 的文件不在核心里：fsd.qe 是 ring3 的文件服务，客户端往 "fs.req" 写
+ * 一条 60 字节请求、从 "fs.rep" 读一条 64 字节答复，内容跟在请求/答复后面走同
+ * 一条管道。读（READ）和列目录（LIST）谁都能用；写、删要管理员键，普通程序没有，
+ * 只能把活交给桌面外壳（dsk.qe）的写代理 "dsk.rq" / "dsk.rp" 转发——所以
+ * .qe 里「写文件」只有桌面版才有，「删除文件」干脆做不了。
+ *
+ * 画布是一块映射在 0x7000000 的像素内存（32bpp，0xRRGGBB），内核负责把它贴到窗口上。 */
+
+struct qe_fsreq {
+    unsigned op, off, len, flags;
+    char name[40];
+    unsigned pad;
+};
+
+struct qe_fsrep {
+    int status;
+    unsigned len, files, total, used;
+    char model[41];
+    unsigned char pad[3];
+};
+
+struct qe_proxreq {
+    unsigned op, len;
+    char name[40];
+};
+
+struct qe_proxrep {
+    int status;
+    unsigned len;
+};
+
+enum { QE_FS_LIST = 2, QE_FS_READ = 3 };
+enum { QE_PX_WRITE = 2 };
+
+#define QE_NAME_MAX   39
+#define QE_READ_CHUNK 3000      /* fsd 一次最多给 3000 字节 */
+#define QE_LIST_MAX   2048
+#define QE_FILE_MAX   60000
+#define QE_PROX_MAX   16000
+
+static int g_frq = -1, g_frp = -1;
+static int g_prq = -1, g_prp = -1;
+
+/* 文件名太长内核那层就截断了，宁可直接报错 */
+static void qe_name(BVal v, char *out, int cap) {
+    BStr *t = bl_text(v, 0);
+    int n = t->n;
+    if (n <= 0) bl_fail(bl_ln, "文件名不能是空的");
+    if (n >= cap) bl_fail(bl_ln, "QK 的文件名最长 %d 个字节，这个 %d 个", cap - 1, n);
+    memcpy(out, t->p, (size_t)n);
+    out[n] = 0;
+}
+
+static int qe_fs_svc(void) {
+    long a, b;
+    if (g_frq >= 0) return 0;
+    a = sys_connect("fs.req");
+    b = sys_connect("fs.rep");
+    if (a < 0 || b < 0) return -1;
+    g_frq = (int)a;
+    g_frp = (int)b;
+    sys_set_nonblock(g_frp, 1);
+    return 0;
+}
+
+/* 把 len 字节读满；非阻塞管道只能轮询 */
+static int qe_fs_wait(int fd, void *dst, int len) {
+    unsigned char *p = (unsigned char *)dst;
+    int got = 0, t;
+    for (t = 0; t < 500 && got < len; t++) {
+        long n = sys_read(fd, p + got, (size_t)(len - got));
+        if (n > 0) { got += (int)n; t = 0; } else { sys_sleep(2); }
+    }
+    return got == len ? 0 : -1;
+}
+
+static int qe_fs_send(int fd, const char *body, unsigned len) {
+    unsigned off = 0;
+    while (off < len) {
+        unsigned chunk = len - off;
+        long w;
+        if (chunk > 1024) chunk = 1024;
+        w = sys_write(fd, body + off, (size_t)chunk);
+        if (w <= 0) return -1;
+        off += (unsigned)w;
+        sys_sleep(1);
+    }
+    return 0;
+}
+
+/* 一发一收。out 非空时把答复后面的内容读进 out（最多 omax） */
+static int qe_fs_call(unsigned op, const char *name, unsigned off, unsigned len,
+                      char *out, int omax, int *outlen) {
+    struct qe_fsreq q;
+    struct qe_fsrep r;
+    unsigned char *qp = (unsigned char *)&q;
+    unsigned i;
+    int want;
+    if (qe_fs_svc() != 0) return -20;
+    for (i = 0; i < sizeof(q); i++) qp[i] = 0;
+    q.op = op;
+    q.off = off;
+    q.len = len;
+    q.flags = 0;
+    if (name) {
+        int k = 0;
+        for (; name[k] && k < QE_NAME_MAX; k++) q.name[k] = name[k];
+        q.name[k] = 0;
+    }
+    if (sys_write(g_frq, &q, (size_t)sizeof(q)) != (long)sizeof(q)) return -21;
+    for (i = 0; i < sizeof(r); i++) ((unsigned char *)&r)[i] = 0;
+    if (qe_fs_wait(g_frp, &r, (int)sizeof(r)) != 0) return -22;
+    *outlen = (int)r.len;
+    if (r.status != 0) return r.status;
+    if (r.len && out) {
+        want = (int)r.len;
+        if (want > omax) want = omax;
+        if (qe_fs_wait(g_frp, out, want) != 0) return -23;
+        *outlen = want;
+    }
+    return 0;
+}
+
+/* 整个文件读进来（分块往前推 off 直到读空） */
+static int qe_read_all(const char *name, char **outp, int *outn) {
+    char *acc = 0;
+    int len = 0, cap = 0, off = 0;
+    for (;;) {
+        char buf[QE_READ_CHUNK];
+        int got = 0;
+        int rc = qe_fs_call(QE_FS_READ, name, (unsigned)off, (unsigned)QE_READ_CHUNK, buf, (int)sizeof(buf), &got);
+        if (rc != 0) { if (acc) free(acc); return rc; }
+        if (got <= 0) break;
+        if (len + got > cap) {
+            int nc = cap ? cap : 1024;
+            char *nw;
+            while (nc < len + got) nc *= 2;
+            nw = (char *)malloc((size_t)nc);
+            if (!nw) { if (acc) free(acc); return -24; }
+            if (len > 0) memcpy(nw, acc, (size_t)len);
+            if (acc) free(acc);
+            acc = nw;
+            cap = nc;
+        }
+        memcpy(acc + len, buf, (size_t)got);
+        len += got;
+        off += got;
+        if (len > QE_FILE_MAX) { if (acc) free(acc); return -25; }
+    }
+    *outp = acc;
+    *outn = len;
+    return 0;
+}
+
+/* 列目录：fsd 回的是「名字 空格 大小\n」的整段文本 */
+static int qe_list_text(char *buf, int cap, int *len) {
+    return qe_fs_call(QE_FS_LIST, 0, 0, 0, buf, cap, len);
+}
+
+static BVal n_qef_read(BVal *a, int n) {
+    char name[40];
+    char *data = 0;
+    int len = 0;
+    int rc;
+    BVal v;
+    if (n < 1) bl_fail(bl_ln, "读文件() 要给它一个文件名");
+    qe_name(a[0], name, sizeof(name));
+    rc = qe_read_all(name, &data, &len);
+    if (rc == -4) bl_fail(bl_ln, "QK 的盘上没有 %s", name);
+    if (rc != 0) bl_fail(bl_ln, "读 %s 失败（%d）", name, rc);
+    v = bl_str(data ? data : "", len);
+    if (data) free(data);
+    return v;
+}
+
+static BVal n_qef_exists(BVal *a, int n) {
+    char name[40];
+    char lb[QE_LIST_MAX];
+    int got = 0, i = 0, rc, ln;
+    if (n < 1) bl_fail(bl_ln, "存在() 要给它一个文件名");
+    qe_name(a[0], name, sizeof(name));
+    rc = qe_list_text(lb, (int)sizeof(lb), &got);
+    if (rc != 0) bl_fail(bl_ln, "列不了目录（%d）", rc);
+    ln = (int)strlen(name);
+    while (i < got) {
+        int b = i, e;
+        while (i < got && lb[i] != ' ') i++;
+        e = i;
+        if (e - b == ln && memcmp(lb + b, name, (size_t)ln) == 0) return bl_num(1);
+        while (i < got && lb[i] != '\n') i++;
+        if (i < got) i++;
+    }
+    return bl_num(0);
+}
+
+static BVal n_qef_size(BVal *a, int n) {
+    char name[40];
+    char lb[QE_LIST_MAX];
+    int got = 0, i = 0, rc, ln;
+    if (n < 1) bl_fail(bl_ln, "大小() 要给它一个文件名");
+    qe_name(a[0], name, sizeof(name));
+    rc = qe_list_text(lb, (int)sizeof(lb), &got);
+    if (rc != 0) bl_fail(bl_ln, "列不了目录（%d）", rc);
+    ln = (int)strlen(name);
+    while (i < got) {
+        int b = i, e;
+        long sz = 0;
+        while (i < got && lb[i] != ' ') i++;
+        e = i;
+        if (e - b == ln && memcmp(lb + b, name, (size_t)ln) == 0) {
+            i++;
+            while (i < got && lb[i] >= '0' && lb[i] <= '9') { sz = sz * 10 + (lb[i] - '0'); i++; }
+            return bl_num((double)sz);
+        }
+        while (i < got && lb[i] != '\n') i++;
+        if (i < got) i++;
+    }
+    bl_fail(bl_ln, "QK 的盘上没有 %s", name);
+    return bl_null();
+}
+
+static BVal n_qef_ls(BVal *a, int n) {
+    char lb[QE_LIST_MAX];
+    int got = 0, i = 0, rc;
+    BVal out = bl_newlist();
+    (void)a; (void)n;
+    rc = qe_list_text(lb, (int)sizeof(lb), &got);
+    if (rc != 0) bl_fail(bl_ln, "列不了目录（%d）", rc);
+    while (i < got) {
+        int b = i;
+        while (i < got && lb[i] != ' ') i++;
+        if (i > b) bl_list_add(out, bl_str(lb + b, i - b));
+        while (i < got && lb[i] != '\n') i++;
+        if (i < got) i++;
+    }
+    return out;
+}
+
+/* 写盘必须走桌面外壳的写代理：普通程序没有管理员键 */
+static int qe_prox_svc(void) {
+    long a, b;
+    if (g_prq >= 0) return 0;
+    a = sys_connect("dsk.rq");
+    b = sys_connect("dsk.rp");
+    if (a < 0 || b < 0) return -1;
+    g_prq = (int)a;
+    g_prp = (int)b;
+    sys_set_nonblock(g_prp, 1);
+    return 0;
+}
+
+static int qe_prox_write(const char *name, const char *body, unsigned len) {
+    struct qe_proxreq q;
+    struct qe_proxrep r;
+    unsigned char *qp = (unsigned char *)&q;
+    unsigned i;
+    if (qe_prox_svc() != 0) return -30;
+    for (i = 0; i < sizeof(q); i++) qp[i] = 0;
+    q.op = QE_PX_WRITE;
+    q.len = len;
+    for (i = 0; name[i] && i < QE_NAME_MAX; i++) q.name[i] = name[i];
+    q.name[i] = 0;
+    if (sys_write(g_prq, &q, (size_t)sizeof(q)) != (long)sizeof(q)) return -31;
+    if (qe_fs_send(g_prq, body, len) != 0) return -32;
+    if (qe_fs_wait(g_prp, &r, (int)sizeof(r)) != 0) return -33;
+    return r.status;
+}
+
+static BVal n_qef_write(BVal *a, int n) {
+    char name[40];
+    BStr *t;
+    int rc;
+    if (n < 2) bl_fail(bl_ln, "写文件() 要文件名和内容两样");
+    qe_name(a[0], name, sizeof(name));
+    t = bl_text(a[1], 0);
+    if (t->n > QE_PROX_MAX) bl_fail(bl_ln, "一次最多写 %d 字节，这次 %d 字节", QE_PROX_MAX, t->n);
+    rc = qe_prox_write(name, t->p, (unsigned)t->n);
+    if (rc == -30) bl_fail(bl_ln, "写盘要桌面外壳转发，现在它没跑（命令行版写不了）");
+    if (rc == -13) bl_fail(bl_ln, "外壳说没权限写 %s", name);
+    if (rc != 0) bl_fail(bl_ln, "写 %s 失败（%d）", name, rc);
+    return bl_null();
+}
+
+static BVal n_qef_append(BVal *a, int n) {
+    char name[40];
+    char *old = 0;
+    int olen = 0, rc, total;
+    BStr *t;
+    char *buf;
+    if (n < 2) bl_fail(bl_ln, "追加文件() 要文件名和内容两样");
+    qe_name(a[0], name, sizeof(name));
+    t = bl_text(a[1], 0);
+    rc = qe_read_all(name, &old, &olen);
+    if (rc != 0 && rc != -4) bl_fail(bl_ln, "追加前读 %s 失败（%d）", name, rc);
+    total = olen + t->n;
+    if (total > QE_PROX_MAX) {
+        if (old) free(old);
+        bl_fail(bl_ln, "追加后超过 %d 字节，写不进去", QE_PROX_MAX);
+    }
+    buf = (char *)malloc((size_t)(total ? total : 1));
+    if (!buf) { if (old) free(old); bl_fail(bl_ln, "内存不够"); }
+    if (olen > 0) memcpy(buf, old, (size_t)olen);
+    if (t->n > 0) memcpy(buf + olen, t->p, (size_t)t->n);
+    rc = qe_prox_write(name, buf, (unsigned)total);
+    free(buf);
+    if (old) free(old);
+    if (rc == -30) bl_fail(bl_ln, "写盘要桌面外壳转发，现在它没跑（命令行版写不了）");
+    if (rc != 0) bl_fail(bl_ln, "追加 %s 失败（%d）", name, rc);
+    return bl_null();
+}
+
+static BVal n_qef_del(BVal *a, int n) {
+    char name[40];
+    if (n < 1) bl_fail(bl_ln, "删除文件() 要给它一个文件名");
+    qe_name(a[0], name, sizeof(name));
+    bl_fail(bl_ln, "QK 不让普通程序删 %s：删除要管理员键，只有桌面外壳能删", name);
+    return bl_null();
+}
+
+
+static BVal n_qec_sleep(BVal *a, int n) {
+    if (n < 1) bl_fail(bl_ln, "睡() 要给毫秒数");
+    sys_sleep((int)n_num(&a[0], 1).u.n);
+    return bl_null();
+}
+
 static BNat NAT[] = {
     {"印", n_print, 0, -1}, {"print", n_print, 0, -1},
     {"读", n_input, 0, 1}, {"input", n_input, 0, 1},
@@ -1432,6 +1759,15 @@ static BNat NAT[] = {
     {"复制", n_copy, 1, 1}, {"copy", n_copy, 1, 1},
     {"格式", n_format, 1, -1}, {"format", n_format, 1, -1},
     {"抛", n_throw, 1, 1}, {"throw", n_throw, 1, 1}, {"raise", n_throw, 1, 1},
+    /* 1.9.2：文件（QFS 扁平名字表） */
+    {"读文件", n_qef_read, 1, 1}, {"readfile", n_qef_read, 1, 1},
+    {"写文件", n_qef_write, 2, 2}, {"writefile", n_qef_write, 2, 2},
+    {"追加文件", n_qef_append, 2, 2}, {"appendfile", n_qef_append, 2, 2},
+    {"存在", n_qef_exists, 1, 1}, {"exists", n_qef_exists, 1, 1},
+    {"删除文件", n_qef_del, 1, 1}, {"deletefile", n_qef_del, 1, 1},
+    {"目录", n_qef_ls, 0, 0}, {"listdir", n_qef_ls, 0, 0},
+    {"大小", n_qef_size, 1, 1}, {"filesize", n_qef_size, 1, 1},
+    {"睡", n_qec_sleep, 1, 1}, {"sleep", n_qec_sleep, 1, 1},
     {NULL, NULL, 0, 0}
 };
 

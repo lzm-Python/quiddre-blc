@@ -291,6 +291,7 @@ static void usage(void) {
     printf("  blc 程序.bl -o 输出名  指定输出文件名\n");
     printf("  blc 程序.bl --cc 路径  指定 gcc\n");
     printf("  blc 程序.bl -o 名字.qe 编成 QK 的 ring3 程序（ELF64 静态、int 0x80；要 Linux 版 blc 才给链）\n");
+    printf("  blc 程序.bl --lite        编掉窗口和数据库：服务器上跑的程序、只想被别的程序加载的 .so\n");
     printf("  blc 程序.bl --arch arm64  出 aarch64 的静态 ELF（Termux / 树莓派用；窗口和数据库这一版没带）\n");
     printf("  blc 程序.bl -o 名字.so 编成动态库（-so 等同）；.dll 也行，宿主用 bl_lib_call 拿文本调\n");
 #if BL_STAGE >= 5
@@ -360,6 +361,7 @@ int main(int argc, char **argv) {
     int qe = 0;   /* 目标是 QK 的 ring3 程序（.qe） */
     int lib = 0;  /* 目标是动态库（.so/.dll） */
     int arm64 = 0; /* --arch arm64：出 aarch64 的静态 ELF（给 Termux / 树莓派） */
+    int lite = 0;  /* --lite：编掉窗口/数据库（无 X11 的服务器、只想给别的程序加载的 .so） */
     const char *javac = "javac";
     char self[1200];
     char rtroot[1200];
@@ -409,6 +411,8 @@ int main(int argc, char **argv) {
             rt = argv[++i];
         } else if (strcmp(argv[i], "-qe") == 0 || strcmp(argv[i], "--qe") == 0) {
             qe = 1;
+        } else if (strcmp(argv[i], "--lite") == 0 || strcmp(argv[i], "-lite") == 0) {
+            lite = 1;
         } else if (strcmp(argv[i], "--arch") == 0 && i + 1 < argc) {
             const char *v = argv[++i];
             if (strcmp(v, "arm64") == 0 || strcmp(v, "aarch64") == 0) arm64 = 1;
@@ -632,16 +636,31 @@ int main(int argc, char **argv) {
                 }
             }
             snprintf(cmd, sizeof(cmd),
-                     "%s -std=c99 -O2 -ffreestanding -fno-pie -fno-pic -mno-red-zone "
-                     "-fno-stack-protector -nostdlib -I\"%s\" \"%s\" \"%s/crt0.S\" "
+                     "%s -std=c99 -Os -ffreestanding -fno-pie -fno-pic -mno-red-zone "
+                     "-fno-stack-protector -nostdlib -ffunction-sections -fdata-sections "
+                     "-I\"%s\" \"%s\" \"%s/crt0.S\" "
                      "\"%s/qklib.c\" \"%s/blrt_qk.c\" -T \"%s/usr.ld\" -static "
-                     "-z max-page-size=0x1000 -Wl,--build-id=none -o \"%s\"",
+                     "-Wl,--gc-sections -z max-page-size=0x1000 -Wl,--build-id=none -o \"%s\"",
                      ccq, qdir, cfile, qdir, qdir, qdir, qdir, exe);
 #endif
+        } else if (lib && lite) {
+        snprintf(cmd, sizeof(cmd),
+#ifdef _WIN32
+                 "%s -std=c99 -O0 -shared -DBL_NO_GUI -DBL_NO_DB -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\" -lwinhttp -lws2_32 -static-libgcc",
+                 ccq, rtdir, cfile, rtdir, exe);
+#else
+                 "%s -std=c99 -O0 -fPIC -shared -DBL_NO_GUI -DBL_NO_DB -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\" -lm -lpthread -ldl",
+                 ccq, rtdir, cfile, rtdir, exe);
+#endif
         } else if (lib && arm64) {
+#ifdef _WIN32
+        fprintf(stderr, "错误：arm64 的 .so 要在 Linux 上编（Windows 版只能出 PE）。\n");
+        return 1;
+#else
         snprintf(cmd, sizeof(cmd),
                  "%s -std=c99 -O0 -fPIC -shared -DBL_NO_GUI -DBL_NO_DB -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\" -lm -lpthread -ldl",
                  ccq, rtdir, cfile, rtdir, exe);
+#endif
         } else if (lib) {
         /* 动态库：PIC + -shared，符号靠生成 C 里的 BL_EXPORT 导出去 */
         snprintf(cmd, sizeof(cmd),
@@ -657,6 +676,15 @@ int main(int argc, char **argv) {
         snprintf(cmd, sizeof(cmd),
                  "%s -std=c99 -O0 -DBL_NO_GUI -DBL_NO_DB -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\" -static -lm -lpthread -ldl",
                  ccq, rtdir, cfile, rtdir, exe);
+        } else if (lite) {
+        snprintf(cmd, sizeof(cmd),
+#ifdef _WIN32
+                 "%s -std=c99 -O0 -DBL_NO_GUI -DBL_NO_DB -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\" -lwinhttp -lws2_32 -static-libgcc",
+                 ccq, rtdir, cfile, rtdir, exe);
+#else
+                 "%s -std=c99 -O0 -DBL_NO_GUI -DBL_NO_DB -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\" -lm -lpthread -ldl",
+                 ccq, rtdir, cfile, rtdir, exe);
+#endif
         } else {
         snprintf(cmd, sizeof(cmd),
 #ifdef _WIN32
@@ -676,6 +704,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (lite) printf("这是瘦版：窗口、三维、SQLite 都没带（调到会报 BL_NO_GUI / BL_NO_DB）\n");
     if (lib) bl_export_dll(exe, cfile);
     printf("编好了：%s\n", exe);
     if (lib) {

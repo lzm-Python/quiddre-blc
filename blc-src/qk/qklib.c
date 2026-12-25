@@ -39,6 +39,11 @@ void *sys_mmap(unsigned long len, int prot) {
 }
 unsigned long sys_clock(void) { return (unsigned long)qk_sys3(QK_SYS_CLOCK, 0, 0, 0); }
 
+/* 1.9.2：画布 + 非阻塞管道。文件不再走核心 syscall（kfile_open 直接 -38），
+ * .qe 里读文件是问 ring3 的 fsd（fs.req/fs.rep），写文件经桌面外壳转发。 */
+long sys_surface(int w, int h) { return qk_sys3(QK_SYS_SURFACE, w, h, 0); }
+long sys_set_nonblock(int fd, int on) { return qk_sys3(QK_SYS_SET_NONBLOCK, fd, on, 0); }
+
 /* QK 内核自带一份 __stack_chk_fail（在内核里），ring3 没有；这里补一个，
  * 万一编译时开了 stack protector 也不会缺符号 */
 unsigned long __stack_chk_guard = 0x00000F1E5A17C0DEull;

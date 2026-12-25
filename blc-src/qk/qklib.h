@@ -25,6 +25,8 @@
 #define QK_SYS_TIME      28
 #define QK_SYS_MMAP      36
 #define QK_SYS_CLOCK     42
+#define QK_SYS_SURFACE   15
+#define QK_SYS_SET_NONBLOCK 13
 
 long qk_sys3(long n, long a, long b, long c);
 long qk_sys4(long n, long a, long b, long c, long d);
@@ -36,6 +38,8 @@ void sys_sleep(int ms);
 long sys_time(void *t);
 void *sys_mmap(unsigned long len, int prot);
 unsigned long sys_clock(void);
+long sys_surface(int w, int h);
+long sys_set_nonblock(int fd, int on);
 
 /* ---------------- 内存 ---------------- */
 
