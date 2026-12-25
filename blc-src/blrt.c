@@ -1638,6 +1638,7 @@ static BVal n_throw(BVal *a, int n) {
 #ifdef _WIN32
 #include <windows.h>
 
+#ifndef BL_NO_GUI
 static HWND g_bw = NULL;
 static char g_btitle[256] = "B.L.";
 static char g_btext[2048] = "";
@@ -1777,6 +1778,18 @@ static BVal n_draw_circle(BVal *a, int n) {
     return bl_null();
 }
 
+#else
+/* 瘦版（--lite）：窗口那套整段编掉，这里留同名空壳 */
+/* bl_iv 原先在窗口段里，瘦版要留一份（Web 服务端要用） */
+static int bl_iv(BVal v) { BVal t = n_num(&v, 1); return (int)t.u.n; }
+static BVal n_win_open(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_win_text(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_draw_clear(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_draw_line(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_draw_rect(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_draw_circle(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+#endif
+
 /* ---------------- 1.5.0 多线程（开线程 / 等线程） ---------------- */
 static HANDLE g_th[64];
 static int g_thn = 0;
@@ -1908,6 +1921,7 @@ static BVal n_srv_stop(BVal *a, int n) {
 }
 #endif
 
+#ifndef BL_NO_GUI
 /* ---------------- 1.6.0 三维（透视投影 + 旋转立方体线框） ---------------- */
 static double g_camcx = 270, g_camcy = 170, g_camd = 600;
 
@@ -1989,6 +2003,12 @@ static BVal n_win_run(BVal *a, int n) {
     g_bw = NULL;
     return bl_null();
 }
+#else
+static BVal n_win_run(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带窗口（BL_NO_GUI）"); return bl_null(); }
+static BVal n_set3d(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带三维（BL_NO_GUI）"); return bl_null(); }
+static BVal n_line3d(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带三维（BL_NO_GUI）"); return bl_null(); }
+static BVal n_cube3d(BVal *a, int n) { (void)a; (void)n; bl_fail(bl_ln, "这个程序编的时候没带三维（BL_NO_GUI）"); return bl_null(); }
+#endif
 #endif
 
 /* ---------------- 1.4.0 网络（第一版：取网页 = WinHTTP GET） ---------------- */
