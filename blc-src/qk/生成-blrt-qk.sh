@@ -67,6 +67,138 @@ static BVal n_throw(BVal *a, int n) {
     return bl_null();
 }
 
+/* --- 画布（1.9.3）：一块映射在 0x7000000 的像素内存，32bpp 0xRRGGBB --- */
+#include "font8x16.h"
+
+static int g_cv_w = 0;
+static int g_cv_h = 0;
+
+static void qe_px(int x, int y, unsigned c) {
+    if (x < 0 || y < 0 || x >= g_cv_w || y >= g_cv_h) return;
+    ((volatile unsigned *)0x7000000)[y * g_cv_w + x] = c;
+}
+
+static unsigned qe_col(BVal v) {
+    BVal t = n_num(&v, 1);
+    return (unsigned)((long)t.u.n & 0xFFFFFF);
+}
+
+static BVal n_qec_open(BVal *a, int n) {
+    int w, h;
+    long rc;
+    if (n < 2) bl_fail(bl_ln, "开画布() 要给宽和高");
+    w = (int)n_num(&a[0], 1).u.n;
+    h = (int)n_num(&a[1], 1).u.n;
+    if (w <= 0 || h <= 0 || w > 1024 || h > 1024) bl_fail(bl_ln, "画布尺寸要在 1..1024 之间");
+    rc = sys_surface(w, h);
+    if (rc < 0) bl_fail(bl_ln, "内核不给画布（%ld：可能已经有一块了，或者内存不够）", rc);
+    g_cv_w = w;
+    g_cv_h = h;
+    return bl_num(0);
+}
+
+static BVal n_qec_clear(BVal *a, int n) {
+    unsigned c = n > 0 ? qe_col(a[0]) : 0;
+    int i, tot;
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再清屏()");
+    tot = g_cv_w * g_cv_h;
+    for (i = 0; i < tot; i++) ((volatile unsigned *)0x7000000)[i] = c;
+    return bl_null();
+}
+
+static BVal n_qec_line(BVal *a, int n) {
+    int x0, y0, x1, y1, dx, dy, sx, sy, e, e2;
+    unsigned c;
+    if (n < 4) bl_fail(bl_ln, "画线() 要 x1 y1 x2 y2（第 5 个是颜色）");
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再画线()");
+    x0 = (int)n_num(&a[0], 1).u.n;
+    y0 = (int)n_num(&a[1], 1).u.n;
+    x1 = (int)n_num(&a[2], 1).u.n;
+    y1 = (int)n_num(&a[3], 1).u.n;
+    c = n > 4 ? qe_col(a[4]) : 0xFFFFFF;
+    dx = x1 > x0 ? x1 - x0 : x0 - x1;
+    dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    sx = x0 < x1 ? 1 : -1;
+    sy = y0 < y1 ? 1 : -1;
+    e = dx - dy;
+    for (;;) {
+        qe_px(x0, y0, c);
+        if (x0 == x1 && y0 == y1) break;
+        e2 = e * 2;
+        if (e2 > -dy) { e -= dy; x0 += sx; }
+        if (e2 < dx) { e += dx; y0 += sy; }
+    }
+    return bl_null();
+}
+
+static BVal n_qec_rect(BVal *a, int n) {
+    int x, y, w, h, i;
+    unsigned c;
+    if (n < 4) bl_fail(bl_ln, "画矩形() 要 x y 宽 高（第 5 个是颜色）");
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再画矩形()");
+    x = (int)n_num(&a[0], 1).u.n;
+    y = (int)n_num(&a[1], 1).u.n;
+    w = (int)n_num(&a[2], 1).u.n;
+    h = (int)n_num(&a[3], 1).u.n;
+    c = n > 4 ? qe_col(a[4]) : 0xFFFFFF;
+    for (i = 0; i < w; i++) { qe_px(x + i, y, c); qe_px(x + i, y + h - 1, c); }
+    for (i = 0; i < h; i++) { qe_px(x, y + i, c); qe_px(x + w - 1, y + i, c); }
+    return bl_null();
+}
+
+static BVal n_qec_circle(BVal *a, int n) {
+    int cx, cy, r, i;
+    unsigned c;
+    if (n < 3) bl_fail(bl_ln, "画圆() 要 x y 半径（第 4 个是颜色）");
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再画圆()");
+    cx = (int)n_num(&a[0], 1).u.n;
+    cy = (int)n_num(&a[1], 1).u.n;
+    r = (int)n_num(&a[2], 1).u.n;
+    c = n > 3 ? qe_col(a[3]) : 0xFFFFFF;
+    if (r <= 0) { qe_px(cx, cy, c); return bl_null(); }
+    for (i = -r; i <= r; i++) {
+        double d = (double)(r * r - i * i);
+        int x = (int)(sqrt(d) + 0.5);
+        qe_px(cx + x, cy + i, c);
+        qe_px(cx - x, cy + i, c);
+    }
+    return bl_null();
+}
+
+/* 画字：8x16 ASCII 字库，中文等非 ASCII 字节画成一个小方块 */
+static BVal n_qec_text(BVal *a, int n) {
+    BStr *t;
+    int x, y, i, j;
+    unsigned c;
+    if (n < 3) bl_fail(bl_ln, "画字() 要 文字 x y（第 4 个是颜色）");
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再画字()");
+    t = bl_text(a[0], 0);
+    x = (int)n_num(&a[1], 1).u.n;
+    y = (int)n_num(&a[2], 1).u.n;
+    c = n > 3 ? qe_col(a[3]) : 0xFFFFFF;
+    for (i = 0; i < t->n; i++) {
+        unsigned char ch = (unsigned char)t->p[i];
+        if (ch >= FONT_FIRST && ch <= FONT_LAST) {
+            const unsigned char *g = font8x16[ch - FONT_FIRST];
+            for (j = 0; j < FONT_H; j++) {
+                int b;
+                for (b = 0; b < FONT_W; b++)
+                    if (g[j] & (0x80 >> b)) qe_px(x + b, y + j, c);
+            }
+            x += FONT_W;
+        } else if (ch < 0x80) {
+            x += FONT_W;         /* 控制字符跳过 */
+        } else {
+            int q;
+            for (j = 0; j < FONT_H; j++)
+                for (q = 0; q < FONT_W; q++)
+                    if (j == 0 || j == FONT_H - 1 || q == 0 || q == FONT_W - 1) qe_px(x + q, y + j, c);
+            x += FONT_W;         /* 一个 UTF-8 字节占一格，凑合看 */
+        }
+    }
+    return bl_null();
+}
+
 /* ---------------- 内置函数表（QE 版：只留不碰文件、网络、窗口的那些） ---------------- */
 
 /* ---------------- 1.9.2 QE 专属：文件 / 画布 ----------------
@@ -457,6 +589,13 @@ static BNat NAT[] = {
     {"目录", n_qef_ls, 0, 0}, {"listdir", n_qef_ls, 0, 0},
     {"大小", n_qef_size, 1, 1}, {"filesize", n_qef_size, 1, 1},
     {"睡", n_qec_sleep, 1, 1}, {"sleep", n_qec_sleep, 1, 1},
+    /* 1.9.3：画布 */
+    {"开画布", n_qec_open, 2, 2}, {"openCanvas", n_qec_open, 2, 2},
+    {"清屏", n_qec_clear, 0, 1}, {"clearCanvas", n_qec_clear, 0, 1},
+    {"画线", n_qec_line, 4, 5}, {"line", n_qec_line, 4, 5},
+    {"画矩形", n_qec_rect, 4, 5}, {"rect", n_qec_rect, 4, 5},
+    {"画圆", n_qec_circle, 3, 4}, {"circle", n_qec_circle, 3, 4},
+    {"画字", n_qec_text, 3, 4}, {"drawText", n_qec_text, 3, 4},
     {NULL, NULL, 0, 0}
 };
 
