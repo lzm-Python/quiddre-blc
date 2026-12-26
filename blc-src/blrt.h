@@ -23,6 +23,9 @@ typedef enum {
     BT_NULL, BT_NUM, BT_STR, BT_LIST, BT_DICT, BT_FUNC, BT_NATIVE
 } BTag;
 
+/* 字符串：p 永远指向 n+1 字节，p[n] 恒为 0（1.9.5 起写死这条保证）。
+ * n 是不含那个 0 的长度，所以「长度」照旧用 n，要传给 C 的 printf/strlen 直接传 p 就行。
+ * 只有 bl_str() 一个地方分配字符串，它每次都多要一个字节并写 0。 */
 struct BStr {
     char *p;
     int n;

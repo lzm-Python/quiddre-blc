@@ -145,6 +145,8 @@ BVal bl_num(double d) {
     return v;
 }
 
+/* 全程序唯一造字符串的地方：永远分配 n+1 字节，p[n] 写 0。
+ * 所以每个 BStr 的 p 都能当普通 C 字符串用（blrt.h 里那条保证就靠这一处成立）。 */
 BVal bl_str(const char *p, int n) {
     BVal v;
     BStr *s = m_alloc(sizeof(BStr));
@@ -329,6 +331,8 @@ static void num_text(char *out, int cap, double d) {
         snprintf(out, (size_t)cap, "%.15g", d);
 }
 
+/* 值 -> 文本。结果最后都走 bl_str()，所以返回的 p 也是 0 结尾的。
+ * （1.9.4 的说明里曾写「不保证 0 结尾」，那是沿用的旧说法，实测不成立，1.9.5 改口。） */
 static BStr *bl_text(BVal v, int quote) {
     Buf b;
     char tmp[40];
