@@ -329,6 +329,15 @@ static Node *stmt(void) {
     }
 
     /* 剩下的只能是表达式，或者赋值 */
+    if (t->k == K_OP) {
+        /* 以前这种写法是静默丢掉的：上一行的表达式已经算完，这一行以 + 开头，
+         * un_() 把它当一元加号吃掉，值直接扔了，看起来「拼接没生效」。 */
+        err_set(t->ln, "这一行以运算符 %s 开头，左边没有表达式；要接着上一行写，"
+                "就把运算符放到上一行末尾，或者用括号把整段括起来",
+                t->s ? t->s : "?");
+        bad = 1;
+        return NULL;
+    }
     {
         Node *e = expr();
         int op;
@@ -382,6 +391,15 @@ static Node *mkbin(int op, Node *a, Node *b, int ln) {
     return n;
 }
 
+/* 运算符后面跟换行＝这一行还没写完，接着下一行读。
+ * 有了这个，长表达式可以写成：
+ *   let s = "abc" +
+ *       "def"
+ * 括号里的换行由词法层面直接吃掉（见 lexer.c 的 nl_depth）。 */
+static void optnl(void) {
+    if (at(K_NL)) skipnl();
+}
+
 static Node *expr(void) {
     return or_();
 }
@@ -391,6 +409,7 @@ static Node *or_(void) {
     while (!bad && at(K_OR)) {
         int ln = cur()->ln;
         adv();
+        optnl();
         e = mkbin(OP_OR, e, and_(), ln);
     }
     return e;
@@ -401,6 +420,7 @@ static Node *and_(void) {
     while (!bad && at(K_AND)) {
         int ln = cur()->ln;
         adv();
+        optnl();
         e = mkbin(OP_AND, e, not_(), ln);
     }
     return e;
@@ -422,13 +442,13 @@ static Node *not_(void) {
 static Node *cmp_(void) {
     Node *e = add_();
     if (bad) return e;
-    if (at_op(OP_EQ)) { int ln = cur()->ln; adv(); return mkbin(OP_EQ, e, add_(), ln); }
-    if (at_op(OP_NE)) { int ln = cur()->ln; adv(); return mkbin(OP_NE, e, add_(), ln); }
-    if (at_op(OP_LT)) { int ln = cur()->ln; adv(); return mkbin(OP_LT, e, add_(), ln); }
-    if (at_op(OP_LE)) { int ln = cur()->ln; adv(); return mkbin(OP_LE, e, add_(), ln); }
-    if (at_op(OP_GT)) { int ln = cur()->ln; adv(); return mkbin(OP_GT, e, add_(), ln); }
-    if (at_op(OP_GE)) { int ln = cur()->ln; adv(); return mkbin(OP_GE, e, add_(), ln); }
-    if (at(K_IN)) { int ln = cur()->ln; adv(); return mkbin(OP_IN, e, add_(), ln); }
+    if (at_op(OP_EQ)) { int ln = cur()->ln; adv(); optnl(); return mkbin(OP_EQ, e, add_(), ln); }
+    if (at_op(OP_NE)) { int ln = cur()->ln; adv(); optnl(); return mkbin(OP_NE, e, add_(), ln); }
+    if (at_op(OP_LT)) { int ln = cur()->ln; adv(); optnl(); return mkbin(OP_LT, e, add_(), ln); }
+    if (at_op(OP_LE)) { int ln = cur()->ln; adv(); optnl(); return mkbin(OP_LE, e, add_(), ln); }
+    if (at_op(OP_GT)) { int ln = cur()->ln; adv(); optnl(); return mkbin(OP_GT, e, add_(), ln); }
+    if (at_op(OP_GE)) { int ln = cur()->ln; adv(); optnl(); return mkbin(OP_GE, e, add_(), ln); }
+    if (at(K_IN)) { int ln = cur()->ln; adv(); optnl(); return mkbin(OP_IN, e, add_(), ln); }
     return e;
 }
 
@@ -438,6 +458,7 @@ static Node *add_(void) {
         int op = cur()->op;
         int ln = cur()->ln;
         adv();
+        optnl();
         e = mkbin(op, e, mul_(), ln);
     }
     return e;
@@ -449,6 +470,7 @@ static Node *mul_(void) {
         int op = cur()->op;
         int ln = cur()->ln;
         adv();
+        optnl();
         e = mkbin(op, e, un_(), ln);
     }
     return e;
@@ -477,6 +499,7 @@ static Node *pow_(void) {
     if (!bad && at_op(OP_POW)) {
         int ln = cur()->ln;
         adv();
+        optnl();
         return mkbin(OP_POW, e, un_(), ln);
     }
     return e;

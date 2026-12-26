@@ -444,6 +444,10 @@ Tok *tokens(const char *src, int *ntok) {
     /* 跳过 UTF-8 BOM */
     if (n >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) i = 3;
 
+    /* 圆括号/方括号里面的换行不算语句结束：
+     * 长表达式、多行列表、多行函数调用参数都靠这个。花括号不算——那边是语句块。 */
+    int nl_depth = 0;
+
     while (i < n && !g_err) {
         unsigned char c = s[i];
 
@@ -453,9 +457,10 @@ Tok *tokens(const char *src, int *ntok) {
         }
 
         if (c == '\n') {
-            add(&x, K_NL, "\n", 0);
             x.ln = x.ln + 1;
             i = i + 1;
+            if (nl_depth > 0) continue;   /* 括号里：换行只是排版 */
+            add(&x, K_NL, "\n", 0);
             continue;
         }
 
@@ -617,10 +622,10 @@ Tok *tokens(const char *src, int *ntok) {
         case '>': add(&x, K_OP, ">", 0); x.t[x.n - 1].op = OP_GT; i++; break;
         case '=': add(&x, K_ASSIGN, "=", 0); i++; break;
         case '!': add(&x, K_NOT, "!", 0); i++; break;
-        case '(': add(&x, K_LP, "(", 0); i++; break;
-        case ')': add(&x, K_RP, ")", 0); i++; break;
-        case '[': add(&x, K_LB, "[", 0); i++; break;
-        case ']': add(&x, K_RB, "]", 0); i++; break;
+        case '(': add(&x, K_LP, "(", 0); nl_depth++; i++; break;
+        case ')': add(&x, K_RP, ")", 0); if (nl_depth > 0) nl_depth--; i++; break;
+        case '[': add(&x, K_LB, "[", 0); nl_depth++; i++; break;
+        case ']': add(&x, K_RB, "]", 0); if (nl_depth > 0) nl_depth--; i++; break;
         case '{': add(&x, K_LC, "{", 0); i++; break;
         case '}': add(&x, K_RC, "}", 0); i++; break;
         case ',': add(&x, K_COMMA, ",", 0); i++; break;
