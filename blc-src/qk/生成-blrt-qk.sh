@@ -26,7 +26,9 @@ out=qk/blrt_qk.c
     echo
     echo 'int bl_ln = 0;'
     echo
-    sed -n '21,1387p' "$src"
+    # 以前这里写的是 sed -n '21,1387p'，行号是死的：blrt.c 上面加两行注释，1387 就切到
+    # n_format 肚子里面去，整个 blrt_qk.c 编不过。改成按段落锚点取，到「文件」那一节为止。
+    awk 'NR < 21 { next } /文件 ---------------- \*\/$/ { exit } { print }' "$src"
 } > "$out"
 
 # num_text 换成 qk_num_text（原来吃 snprintf 的 %0.f / %.15g）
@@ -69,6 +71,7 @@ static BVal n_throw(BVal *a, int n) {
 
 /* --- 画布（1.9.3）：一块映射在 0x7000000 的像素内存，32bpp 0xRRGGBB --- */
 #include "font8x16.h"
+#include "hz16.h"     /* 1.9.6：16x16 汉字点阵，由 tools/生成-中文点阵.py 生成 */
 
 static int g_cv_w = 0;
 static int g_cv_h = 0;
@@ -165,10 +168,34 @@ static BVal n_qec_circle(BVal *a, int n) {
     return bl_null();
 }
 
-/* 画字：8x16 ASCII 字库，中文等非 ASCII 字节画成一个小方块 */
+/* 读像素：把画布上某一点的 0xRRGGBB 取回来。画错了、要核对、要做取色，都靠它。 */
+static BVal n_qec_pixel(BVal *a, int n) {
+    int x, y;
+    if (n < 2) bl_fail(bl_ln, "读像素() 要 x y");
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再读像素()");
+    x = (int)n_num(&a[0], 1).u.n;
+    y = (int)n_num(&a[1], 1).u.n;
+    if (x < 0 || y < 0 || x >= g_cv_w || y >= g_cv_h) return bl_num(-1);
+    return bl_num((double)((volatile unsigned *)0x7000000)[y * g_cv_w + x]);
+}
+
+/* 汉字点阵查表：378 个常用字按 cp 升序排，二分找。找不到返回 0，调用方画空心方块。 */
+static const unsigned char *hz_find(unsigned cp) {
+    int lo = 0, hi = HZ_COUNT - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        if (hz16[mid].cp == cp) return hz16[mid].g;
+        if (hz16[mid].cp < cp) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return 0;
+}
+
+/* 画字：ASCII 走 font8x16（8x16），汉字走 hz16（16x16），UTF-8 按码点解，不再「一个字节一格」。
+ * 返回缺了几个字（字库里没有的）：0 表示全都画出来了，程序可以拿它判断字库够不够。 */
 static BVal n_qec_text(BVal *a, int n) {
     BStr *t;
-    int x, y, i, j;
+    int x, y, i, j, b, 缺 = 0;
     unsigned c;
     if (n < 3) bl_fail(bl_ln, "画字() 要 文字 x y（第 4 个是颜色）");
     if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再画字()");
@@ -176,27 +203,54 @@ static BVal n_qec_text(BVal *a, int n) {
     x = (int)n_num(&a[1], 1).u.n;
     y = (int)n_num(&a[2], 1).u.n;
     c = n > 3 ? qe_col(a[3]) : 0xFFFFFF;
-    for (i = 0; i < t->n; i++) {
+    for (i = 0; i < t->n; ) {
         unsigned char ch = (unsigned char)t->p[i];
-        if (ch >= FONT_FIRST && ch <= FONT_LAST) {
-            const unsigned char *g = font8x16[ch - FONT_FIRST];
-            for (j = 0; j < FONT_H; j++) {
-                int b;
+        unsigned cp;
+        int 步 = 1;
+
+        if (ch < 0x80) {
+            cp = ch;
+        } else if ((ch & 0xE0) == 0xC0 && i + 1 < t->n) {
+            cp = ((unsigned)(ch & 0x1F) << 6) | ((unsigned char)t->p[i + 1] & 0x3F);
+            步 = 2;
+        } else if ((ch & 0xF0) == 0xE0 && i + 2 < t->n) {
+            cp = ((unsigned)(ch & 0x0F) << 12) | (((unsigned char)t->p[i + 1] & 0x3F) << 6)
+                 | ((unsigned char)t->p[i + 2] & 0x3F);
+            步 = 3;
+        } else if ((ch & 0xF8) == 0xF0 && i + 3 < t->n) {
+            cp = ((unsigned)(ch & 0x07) << 18) | (((unsigned char)t->p[i + 1] & 0x3F) << 12)
+                 | (((unsigned char)t->p[i + 2] & 0x3F) << 6) | ((unsigned char)t->p[i + 3] & 0x3F);
+            步 = 4;
+        } else {
+            cp = 0;                   /* 坏 UTF-8：跳过这一字节 */
+        }
+        i += 步;
+
+        if (cp >= FONT_FIRST && cp <= FONT_LAST) {          /* ASCII 可打印 */
+            const unsigned char *g = font8x16[cp - FONT_FIRST];
+            for (j = 0; j < FONT_H; j++)
                 for (b = 0; b < FONT_W; b++)
                     if (g[j] & (0x80 >> b)) qe_px(x + b, y + j, c);
-            }
             x += FONT_W;
-        } else if (ch < 0x80) {
-            x += FONT_W;         /* 控制字符跳过 */
+        } else if (cp < 0x80) {
+            x += FONT_W;                                      /* 控制字符占一格跳过 */
         } else {
-            int q;
-            for (j = 0; j < FONT_H; j++)
-                for (q = 0; q < FONT_W; q++)
-                    if (j == 0 || j == FONT_H - 1 || q == 0 || q == FONT_W - 1) qe_px(x + q, y + j, c);
-            x += FONT_W;         /* 一个 UTF-8 字节占一格，凑合看 */
+            const unsigned char *g = hz_find(cp);
+            if (g) {
+                for (j = 0; j < HZ_H; j++)
+                    for (b = 0; b < HZ_W; b++)
+                        if (g[j * 2 + (b >> 3)] & (0x80 >> (b & 7))) qe_px(x + b, y + j, c);
+            } else {
+                int q;
+                缺++;
+                for (j = 0; j < HZ_H; j++)
+                    for (q = 0; q < HZ_W; q++)
+                        if (j == 0 || j == HZ_H - 1 || q == 0 || q == HZ_W - 1) qe_px(x + q, y + j, c);
+            }
+            x += HZ_W;                                        /* 汉字一个字 16 像素宽 */
         }
     }
-    return bl_null();
+    return bl_num((double)缺);
 }
 
 /* ---------------- 内置函数表（QE 版：只留不碰文件、网络、窗口的那些） ---------------- */
@@ -596,6 +650,8 @@ static BNat NAT[] = {
     {"画矩形", n_qec_rect, 4, 5}, {"rect", n_qec_rect, 4, 5},
     {"画圆", n_qec_circle, 3, 4}, {"circle", n_qec_circle, 3, 4},
     {"画字", n_qec_text, 3, 4}, {"drawText", n_qec_text, 3, 4},
+    /* 1.9.6：读回像素（核对画得对不对、取色） */
+    {"读像素", n_qec_pixel, 2, 2}, {"readPixel", n_qec_pixel, 2, 2},
     {NULL, NULL, 0, 0}
 };
 
