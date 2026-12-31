@@ -179,6 +179,37 @@ static BVal n_qec_pixel(BVal *a, int n) {
     return bl_num((double)((volatile unsigned *)0x7000000)[y * g_cv_w + x]);
 }
 
+/* 1.9.8：桌面浮层把点击投给画布，程序自己分寸 */
+static int g_click_kind = 0;
+static int g_click_x = 0;
+static int g_click_y = 0;
+
+static BVal n_qec_click(BVal *a, int n) {
+    int out[3];
+    long r;
+    (void)a;
+    (void)n;
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再读点击()");
+    r = sys_evt_get(out);
+    if (r <= 0) return bl_num(0);
+    g_click_kind = out[0];
+    g_click_x = out[1];
+    g_click_y = out[2];
+    return bl_num(1);
+}
+
+static BVal n_qec_click_x(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    return bl_num((double)g_click_x);
+}
+
+static BVal n_qec_click_y(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    return bl_num((double)g_click_y);
+}
+
 /* 汉字点阵查表：378 个常用字按 cp 升序排，二分找。找不到返回 0，调用方画空心方块。 */
 static const unsigned char *hz_find(unsigned cp) {
     int lo = 0, hi = HZ_COUNT - 1;
@@ -652,6 +683,10 @@ static BNat NAT[] = {
     {"画字", n_qec_text, 3, 4}, {"drawText", n_qec_text, 3, 4},
     /* 1.9.6：读回像素（核对画得对不对、取色） */
     {"读像素", n_qec_pixel, 2, 2}, {"readPixel", n_qec_pixel, 2, 2},
+    /* 1.9.8：画布收点击（dsk 把卡片里的点击投给这块画布的主人） */
+    {"读点击", n_qec_click, 0, 0}, {"readClick", n_qec_click, 0, 0},
+    {"点击x", n_qec_click_x, 0, 0}, {"clickX", n_qec_click_x, 0, 0},
+    {"点击y", n_qec_click_y, 0, 0}, {"clickY", n_qec_click_y, 0, 0},
     {NULL, NULL, 0, 0}
 };
 

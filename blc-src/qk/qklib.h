@@ -27,6 +27,7 @@
 #define QK_SYS_CLOCK     42
 #define QK_SYS_SURFACE   15
 #define QK_SYS_SET_NONBLOCK 13
+#define QK_SYS_EVT_GET  92
 
 long qk_sys3(long n, long a, long b, long c);
 long qk_sys4(long n, long a, long b, long c, long d);
@@ -39,6 +40,7 @@ long sys_time(void *t);
 void *sys_mmap(unsigned long len, int prot);
 unsigned long sys_clock(void);
 long sys_surface(int w, int h);
+long sys_evt_get(int *out);   /* 1.9.8：桌面把点击投过来，一次取一条 {kind,x,y} */
 long sys_set_nonblock(int fd, int on);
 
 /* ---------------- 内存 ---------------- */
