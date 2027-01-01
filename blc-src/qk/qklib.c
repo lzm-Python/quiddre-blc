@@ -41,20 +41,42 @@ unsigned long sys_clock(void) { return (unsigned long)qk_sys3(QK_SYS_CLOCK, 0, 0
 
 /* 1.9.2：画布 + 非阻塞管道。文件不再走核心 syscall（kfile_open 直接 -38），
  * .qe 里读文件是问 ring3 的 fsd（fs.req/fs.rep），写文件经桌面外壳转发。 */
-long sys_surface(int w, int h) { return qk_sys3(QK_SYS_SURFACE, w, h, 0); }
+/* 1.9.9：事件走共享画布页，不走 syscall 回写。
+   内核往用户内存回写、以及 syscall 返回值，在这台机器上都是"第一次有效、
+   第二次失效"；而 dsk 和画布程序共享同一块物理页（内核 93 号），dsk 把
+   kind/x/y 写在画布的最后一个像素里，这边直接读，绝对看得见。
+   编码：kind<<22 | x<<11 | y。 */
+#define QK_SURF_VA 0x7000000u
+static int g_qk_cells;
+
+long sys_surface(int w, int h) {
+    long r = qk_sys3(QK_SYS_SURFACE, w, h, 0);
+    if (r >= 0) {
+        g_qk_cells = w * h;
+    }
+    return r;
+}
 long sys_set_nonblock(int fd, int on) { return qk_sys3(QK_SYS_SET_NONBLOCK, fd, on, 0); }
 long sys_evt_get(int *out) {
-    /* 1.9.9：事件优先从返回值里解 —— 内核往用户内存回写这条路，实测
-       第一次之后就不灵（同一 pml4、同一物理页、内核读回也对，用户就是读不到），
-       返回值这条反而是通的。返回值解不出来再退回看 out（老内核用）。 */
-    long r = qk_sys3(QK_SYS_EVT_GET, (long)out, 0, 0);
-    if (r > 0) {
-        out[0] = (int)((r >> 40) & 0xFF);
-        out[1] = (int)((r >> 20) & 0xFFFFF);
-        out[2] = (int)(r & 0xFFFFF);
-        return out[0] != 0 ? 1 : 0;
+    if (g_qk_cells <= 0) {
+        out[0] = 0;
+        out[1] = 0;
+        out[2] = 0;
+        return 0;
     }
-    return out[0] != 0 ? 1 : 0;
+    volatile unsigned *slot = (volatile unsigned *)(QK_SURF_VA + (unsigned)(g_qk_cells - 1) * 4u);
+    unsigned raw = *slot;
+    if (raw == 0) {
+        out[0] = 0;
+        out[1] = 0;
+        out[2] = 0;
+        return 0;
+    }
+    *slot = 0;
+    out[0] = (int)((raw >> 22) & 0x3);
+    out[1] = (int)((raw >> 11) & 0x7FF);
+    out[2] = (int)(raw & 0x7FF);
+    return 1;
 }
 
 /* QK 内核自带一份 __stack_chk_fail（在内核里），ring3 没有；这里补一个，
