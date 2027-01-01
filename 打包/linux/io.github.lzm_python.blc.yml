@@ -64,4 +64,4 @@ modules:
     sources:
       - type: git
         url: https://github.com/lzm-Python/quiddre-blc.git
-        commit: fb3a80a666928c4cae0578212d7d9c8893c7a84f
+        tag: v1.9.10
