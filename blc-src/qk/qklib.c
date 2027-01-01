@@ -44,9 +44,16 @@ unsigned long sys_clock(void) { return (unsigned long)qk_sys3(QK_SYS_CLOCK, 0, 0
 long sys_surface(int w, int h) { return qk_sys3(QK_SYS_SURFACE, w, h, 0); }
 long sys_set_nonblock(int fd, int on) { return qk_sys3(QK_SYS_SET_NONBLOCK, fd, on, 0); }
 long sys_evt_get(int *out) {
-    /* 1.9.9：返回值不可信（返回用户态前被抢占，rax 可能被换掉），
-       只认内核写进 out 的内容：out[0] 非 0 就是真有事件。 */
-    qk_sys3(QK_SYS_EVT_GET, (long)out, 0, 0);
+    /* 1.9.9：事件优先从返回值里解 —— 内核往用户内存回写这条路，实测
+       第一次之后就不灵（同一 pml4、同一物理页、内核读回也对，用户就是读不到），
+       返回值这条反而是通的。返回值解不出来再退回看 out（老内核用）。 */
+    long r = qk_sys3(QK_SYS_EVT_GET, (long)out, 0, 0);
+    if (r > 0) {
+        out[0] = (int)((r >> 40) & 0xFF);
+        out[1] = (int)((r >> 20) & 0xFFFFF);
+        out[2] = (int)(r & 0xFFFFF);
+        return out[0] != 0 ? 1 : 0;
+    }
     return out[0] != 0 ? 1 : 0;
 }
 
