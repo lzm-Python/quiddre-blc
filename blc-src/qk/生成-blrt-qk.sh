@@ -180,34 +180,86 @@ static BVal n_qec_pixel(BVal *a, int n) {
 }
 
 /* 1.9.8：桌面浮层把点击投给画布，程序自己分寸 */
-static int g_click_kind = 0;
-static int g_click_x = 0;
-static int g_click_y = 0;
+/* 1.9.9：松开和拖动也投进来 —— 队列一次取空，按下/松开/移动各留最新一条 */
+static volatile int g_ck_on = 0, g_ck_x = 0, g_ck_y = 0;
+static volatile int g_up_on = 0, g_up_x = 0, g_up_y = 0;
+static volatile int g_mv_on = 0, g_mv_x = 0, g_mv_y = 0;
+
+static int g_ev[3];
+
+static void qk_evt_pull(void) {
+    int *e = g_ev;
+    while (sys_evt_get(e) > 0) {
+        if (e[0] == 1) { g_ck_on = 1; g_ck_x = e[1]; g_ck_y = e[2]; }
+        else if (e[0] == 2) { g_up_on = 1; g_up_x = e[1]; g_up_y = e[2]; }
+        else if (e[0] == 3) { g_mv_on = 1; g_mv_x = e[1]; g_mv_y = e[2]; }
+    }
+}
 
 static BVal n_qec_click(BVal *a, int n) {
-    int out[3];
-    long r;
     (void)a;
     (void)n;
     if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再读点击()");
-    r = sys_evt_get(out);
-    if (r <= 0) return bl_num(0);
-    g_click_kind = out[0];
-    g_click_x = out[1];
-    g_click_y = out[2];
+    qk_evt_pull();
+    if (!g_ck_on) return bl_num(0);
+    g_ck_on = 0;
     return bl_num(1);
 }
 
 static BVal n_qec_click_x(BVal *a, int n) {
     (void)a;
     (void)n;
-    return bl_num((double)g_click_x);
+    return bl_num((double)g_ck_x);
 }
 
 static BVal n_qec_click_y(BVal *a, int n) {
     (void)a;
     (void)n;
-    return bl_num((double)g_click_y);
+    return bl_num((double)g_ck_y);
+}
+
+static BVal n_qec_up(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再读松开()");
+    qk_evt_pull();
+    if (!g_up_on) return bl_num(0);
+    g_up_on = 0;
+    return bl_num(1);
+}
+
+static BVal n_qec_up_x(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    return bl_num((double)g_up_x);
+}
+
+static BVal n_qec_up_y(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    return bl_num((double)g_up_y);
+}
+
+static BVal n_qec_move(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再读移动()");
+    qk_evt_pull();
+    if (!g_mv_on) return bl_num(0);
+    g_mv_on = 0;
+    return bl_num(1);
+}
+
+static BVal n_qec_move_x(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    return bl_num((double)g_mv_x);
+}
+
+static BVal n_qec_move_y(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    return bl_num((double)g_mv_y);
 }
 
 /* 汉字点阵查表：378 个常用字按 cp 升序排，二分找。找不到返回 0，调用方画空心方块。 */
@@ -687,6 +739,12 @@ static BNat NAT[] = {
     {"读点击", n_qec_click, 0, 0}, {"readClick", n_qec_click, 0, 0},
     {"点击x", n_qec_click_x, 0, 0}, {"clickX", n_qec_click_x, 0, 0},
     {"点击y", n_qec_click_y, 0, 0}, {"clickY", n_qec_click_y, 0, 0},
+    {"读松开", n_qec_up, 0, 0}, {"readUp", n_qec_up, 0, 0},
+    {"松开x", n_qec_up_x, 0, 0}, {"upX", n_qec_up_x, 0, 0},
+    {"松开y", n_qec_up_y, 0, 0}, {"upY", n_qec_up_y, 0, 0},
+    {"读移动", n_qec_move, 0, 0}, {"readMove", n_qec_move, 0, 0},
+    {"移动x", n_qec_move_x, 0, 0}, {"moveX", n_qec_move_x, 0, 0},
+    {"移动y", n_qec_move_y, 0, 0}, {"moveY", n_qec_move_y, 0, 0},
     {NULL, NULL, 0, 0}
 };
 

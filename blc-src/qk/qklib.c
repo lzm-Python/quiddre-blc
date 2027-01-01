@@ -43,7 +43,12 @@ unsigned long sys_clock(void) { return (unsigned long)qk_sys3(QK_SYS_CLOCK, 0, 0
  * .qe 里读文件是问 ring3 的 fsd（fs.req/fs.rep），写文件经桌面外壳转发。 */
 long sys_surface(int w, int h) { return qk_sys3(QK_SYS_SURFACE, w, h, 0); }
 long sys_set_nonblock(int fd, int on) { return qk_sys3(QK_SYS_SET_NONBLOCK, fd, on, 0); }
-long sys_evt_get(int *out) { return qk_sys3(QK_SYS_EVT_GET, (long)out, 0, 0); }
+long sys_evt_get(int *out) {
+    /* 1.9.9：返回值不可信（返回用户态前被抢占，rax 可能被换掉），
+       只认内核写进 out 的内容：out[0] 非 0 就是真有事件。 */
+    qk_sys3(QK_SYS_EVT_GET, (long)out, 0, 0);
+    return out[0] != 0 ? 1 : 0;
+}
 
 /* QK 内核自带一份 __stack_chk_fail（在内核里），ring3 没有；这里补一个，
  * 万一编译时开了 stack protector 也不会缺符号 */
