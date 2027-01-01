@@ -11,3 +11,4 @@
 /runtime/jre21/
 /examples/*.exe
 /examples/*.c.tmp
+/third_party/quickjs-2025-09-13/
