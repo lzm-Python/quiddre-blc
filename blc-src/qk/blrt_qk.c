@@ -1497,6 +1497,8 @@ static BVal n_qec_pixel(BVal *a, int n) {
 static volatile int g_ck_on = 0, g_ck_x = 0, g_ck_y = 0;
 static volatile int g_up_on = 0, g_up_x = 0, g_up_y = 0;
 static volatile int g_mv_on = 0, g_mv_x = 0, g_mv_y = 0;
+/* 1.9.10：滚轮。kind 4，x 里带方向（1 上 / 2 下） */
+static volatile int g_wh_on = 0, g_wh_dir = 0, g_wh_n = 0;
 
 static int g_ev[3];
 
@@ -1506,6 +1508,11 @@ static void qk_evt_pull(void) {
         if (e[0] == 1) { g_ck_on = 1; g_ck_x = e[1]; g_ck_y = e[2]; }
         else if (e[0] == 2) { g_up_on = 1; g_up_x = e[1]; g_up_y = e[2]; }
         else if (e[0] == 3) { g_mv_on = 1; g_mv_x = e[1]; g_mv_y = e[2]; }
+        else if (e[0] == 4) {
+            g_wh_on = 1;
+            g_wh_dir = (e[1] == 1) ? 1 : -1;
+            g_wh_n += g_wh_dir;
+        }
     }
 }
 
@@ -1551,6 +1558,31 @@ static BVal n_qec_up_y(BVal *a, int n) {
     (void)a;
     (void)n;
     return bl_num((double)g_up_y);
+}
+
+static BVal n_qec_wheel(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    if (g_cv_w <= 0) bl_fail(bl_ln, "先开画布() 再读滚轮()");
+    qk_evt_pull();
+    if (!g_wh_on) return bl_num(0);
+    g_wh_on = 0;
+    return bl_num(1);
+}
+
+static BVal n_qec_wheel_dir(BVal *a, int n) {
+    (void)a;
+    (void)n;
+    return bl_num((double)g_wh_dir);
+}
+
+static BVal n_qec_wheel_n(BVal *a, int n) {
+    int v;
+    (void)a;
+    (void)n;
+    v = g_wh_n;
+    g_wh_n = 0;
+    return bl_num((double)v);
 }
 
 static BVal n_qec_move(BVal *a, int n) {
@@ -2056,6 +2088,9 @@ static BNat NAT[] = {
     {"松开x", n_qec_up_x, 0, 0}, {"upX", n_qec_up_x, 0, 0},
     {"松开y", n_qec_up_y, 0, 0}, {"upY", n_qec_up_y, 0, 0},
     {"读移动", n_qec_move, 0, 0}, {"readMove", n_qec_move, 0, 0},
+    {"读滚轮", n_qec_wheel, 0, 0}, {"readWheel", n_qec_wheel, 0, 0},
+    {"滚轮方向", n_qec_wheel_dir, 0, 0}, {"wheelDir", n_qec_wheel_dir, 0, 0},
+    {"滚轮量", n_qec_wheel_n, 0, 0}, {"wheelDelta", n_qec_wheel_n, 0, 0},
     {"移动x", n_qec_move_x, 0, 0}, {"moveX", n_qec_move_x, 0, 0},
     {"移动y", n_qec_move_y, 0, 0}, {"moveY", n_qec_move_y, 0, 0},
     {NULL, NULL, 0, 0}

@@ -73,7 +73,7 @@ long sys_evt_get(int *out) {
         return 0;
     }
     *slot = 0;
-    out[0] = (int)((raw >> 22) & 0x3);
+    out[0] = (int)((raw >> 22) & 0x7F);
     out[1] = (int)((raw >> 11) & 0x7FF);
     out[2] = (int)(raw & 0x7FF);
     return 1;
