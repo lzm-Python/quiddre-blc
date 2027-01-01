@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>io.github.lzm_python.blc</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>B.L. Compiler</name>
+  <summary>B.L. 语言编译器：把 .bl 源码编成原生可执行文件</summary>
+  <summary xml:lang="zh_CN">B.L. 语言编译器：把 .bl 源码编成原生可执行文件</summary>
+  <developer id="io.github.lzm_python">
+    <name>lzm-Python</name>
+  </developer>
+  <description>
+    <p>
+      B.L. 是一门语法贴近中文母语的编程语言。blc 把 .bl 源码转成 C，再调用本机的 C 编译器
+      生成独立的可执行文件，不依赖虚拟机，也不依赖本项目的运行时动态库。
+    </p>
+    <p>
+      同一条命令还能输出面向 Quiddre QK 微内核的 .qe 程序（画布、键鼠事件、共享页），
+      以及动态库、静态 ELF、瘦版（--lite）等多种目标。
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>中文关键字，可直接写 打印、如果、循环、函数</li>
+      <li>一条命令出原生可执行文件，支持 Linux x64 与 Windows x64</li>
+      <li>可输出 .qe，直接跑在 QK 桌面（画布、滚轮、拖动事件）</li>
+      <li>内置 HTTP 服务端、取网页、线程、字典/列表等常用能力</li>
+      <li>单文件二进制，没有常驻服务，也不写系统配置</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.lzm_python.blc.desktop</launchable>
+  <provides>
+    <binary>blc</binary>
+  </provides>
+  <url type="homepage">https://github.com/lzm-Python/quiddre-blc</url>
+  <url type="bugtracker">https://github.com/lzm-Python/quiddre-blc/issues</url>
+  <url type="vcs-browser">https://github.com/lzm-Python/quiddre-blc</url>
+  <categories>
+    <category>Development</category>
+    <category>Building</category>
+  </categories>
+  <keywords>
+    <keyword>B.L.</keyword>
+    <keyword>compiler</keyword>
+    <keyword>编译</keyword>
+    <keyword>编程语言</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.9.10" date="2027-01-02">
+      <description>
+        <p>画布滚轮事件（kind 4）与内建 读滚轮/滚轮方向/滚轮量。</p>
+        <p>内核鼠标初始化不再把 F2 的 ACK 当成设备 id，滚轮四字节包得以开启。</p>
+        <p>修复编译器在函数调用表达式上的栈缓冲溢出，全部示例在 ASan 下零报错。</p>
+        <p>安装到系统后可用 BL_RT 或 /usr/share/blc 找到运行时源码。</p>
+      </description>
+    </release>
+    <release version="1.9.9" date="2026-12-31">
+      <description>
+        <p>共享画布页：点击、松开、拖动三类事件真机全通。</p>
+      </description>
+    </release>
+  </releases>
+</component>

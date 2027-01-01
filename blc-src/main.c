@@ -579,6 +579,7 @@ int main(int argc, char **argv) {
             char found[600];
             if (find_cc(found, sizeof(found))) cc = xstrdup2(found);
         }
+        if (!rt) rt = getenv("BL_RT") && getenv("BL_RT")[0] ? getenv("BL_RT") : NULL;
         if (rt) snprintf(rtdir, sizeof(rtdir), "%s", rt);
         else dir_of(argv[0], rtdir, sizeof(rtdir));
         /* 去掉末尾的斜杠，不然会把后面的引号转义掉 */
@@ -599,6 +600,27 @@ int main(int argc, char **argv) {
                     char t3[520];
                     snprintf(t3, sizeof(t3), "%s/blc-src", rtdir);
                     snprintf(rtdir, sizeof(rtdir), "%.*s", (int)sizeof(rtdir) - 1, t3);
+                }
+            }
+        }
+        /* 装到系统里的情况：exe 旁边和 blc-src 里都没有运行时，
+           再按「安装目录」找一遍（Flatpak 是 /app，日常装是 /usr 或 /usr/local） */
+        {
+            char t[700];
+            snprintf(t, sizeof(t), "%s/blrt.c", rtdir);
+            if (!exists(t)) {
+                static const char *dirs[] = {
+                    "/usr/share/blc", "/usr/local/share/blc",
+                    "/app/share/blc", "/opt/blc", NULL
+                };
+                int k;
+                for (k = 0; dirs[k]; k++) {
+                    char tc[700];
+                    snprintf(tc, sizeof(tc), "%s/blrt.c", dirs[k]);
+                    if (exists(tc)) {
+                        snprintf(rtdir, sizeof(rtdir), "%s", dirs[k]);
+                        break;
+                    }
                 }
             }
         }

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=B.L. Compiler
+Name[zh_CN]=B.L. 编译器
+GenericName=Compiler
+GenericName[zh_CN]=编译器
+Comment=编译 .bl 源码为原生程序
+Comment[en]=Compile .bl source into native programs
+Exec=blc
+Icon=io.github.lzm_python.blc
+Terminal=true
+Categories=Development;Building;
+Keywords=BL;compiler;编译;编程;
+StartupNotify=false

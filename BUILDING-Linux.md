@@ -32,3 +32,19 @@
 - 生成的程序链接参数已加 `-ldl`（https 动态加载 libcurl 用）
 
 仍缺（排在 1.7 后续）：图形 `开窗/放字/画布/三维`（X11）。
+
+## 1.9.10 起：装到系统里也能用
+
+blc 找运行时（`blrt.c`）的顺序变成：`--rt` → 环境变量 `BL_RT` → 自己所在目录 →
+同目录下的 `blc-src/` → `/usr/share/blc` / `/usr/local/share/blc` / `/app/share/blc` / `/opt/blc`。
+所以装到 `/usr/bin` 之后不用设任何环境变量。
+
+打 deb：
+
+    bash 打包/linux/build-deb.sh      # 产物 dist/blc_<版本>_amd64.deb
+
+装：
+
+    sudo dpkg -i dist/blc_1.9.10_amd64.deb
+
+上架各渠道（深度/UOS、星火、apt 源、Flathub）见 `打包/linux/README-上架.md`。

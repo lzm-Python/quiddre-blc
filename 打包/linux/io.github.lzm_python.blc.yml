@@ -1,0 +1,67 @@
+# Flathub 清单：B.L. 编译器
+# 用 SDK 运行时是有意的 —— blc 的产物方式是「.bl → C → 本机 C 编译器」，
+# 运行时里必须有 gcc / libc 头文件，普通 Platform 运行时里没有这些。
+# GNOME Builder 这类开发工具在 Flathub 上同样用 Sdk 运行时。
+#
+# 本地验：
+#   flatpak-builder --force-clean --user --install-deps-from=flathub \
+#       --repo=/tmp/blc-repo build-dir 打包/linux/io.github.lzm_python.blc.yml
+#   flatpak run --command=blc io.github.lzm_python.blc --version
+app-id: io.github.lzm_python.blc
+runtime: org.freedesktop.Sdk
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: blc
+
+finish-args:
+  # 编译要读用户的 .bl 源文件、写产物
+  - --filesystem=home
+  # 生成的程序里 取网页 走网络
+  - --share=network
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/man
+  - '*.a'
+  - '*.la'
+
+modules:
+  # blc 用 QuickJS 跑 JS 那部分能力，静态链接进去
+  - name: quickjs
+    buildsystem: simple
+    build-commands:
+      - make libquickjs.a
+      - install -Dm644 libquickjs.a /app/lib/libquickjs.a
+      - install -Dm644 quickjs.h /app/include/quickjs/quickjs.h
+    sources:
+      - type: archive
+        url: https://bellard.org/quickjs/quickjs-2025-09-13.tar.xz
+        sha256: 6f1f322aea3bb3a90858db85c9fe717013fde4df7dfcafe2f57e78f5bb4b4a0c
+
+  - name: blc
+    buildsystem: simple
+    build-commands:
+      - |
+        gcc -std=c99 -O2 -D_FORTIFY_SOURCE=2 \
+          -Ibl-src -Iblc-src -I/app/include/quickjs \
+          -o blc \
+          blc-src/main.c blc-src/codegen.c blc-src/lang.c blc-src/pack.c blc-src/js.c \
+          bl-src/lexer.c bl-src/parser.c bl-src/value.c \
+          /app/lib/libquickjs.a -lm -ldl -lpthread
+      - install -Dm755 blc /app/bin/blc
+      # 运行时源码：blc 每次编译都要拿 blrt.c / blrt.h / qk 那套
+      - install -Dm644 blc-src/blrt.c /app/share/blc/blrt.c
+      - install -Dm644 blc-src/blrt.h /app/share/blc/blrt.h
+      - install -d /app/share/blc/qk
+      - cp -f blc-src/qk/*.c blc-src/qk/*.h blc-src/qk/*.S blc-src/qk/*.ld /app/share/blc/qk/
+      # 桌面入口、图标、AppStream、man
+      - install -Dm644 打包/linux/blc.desktop /app/share/applications/io.github.lzm_python.blc.desktop
+      - install -Dm644 打包/linux/io.github.lzm_python.blc.svg /app/share/icons/hicolor/scalable/apps/io.github.lzm_python.blc.svg
+      - install -Dm644 打包/linux/io.github.lzm_python.blc.metainfo.xml /app/share/metainfo/io.github.lzm_python.blc.metainfo.xml
+      - install -Dm644 打包/linux/blc.1 /app/share/man/man1/blc.1
+      - install -Dm644 LICENSE /app/share/licenses/io.github.lzm_python.blc/LICENSE
+    sources:
+      - type: git
+        url: https://github.com/lzm-Python/quiddre-blc.git
+        commit: fb3a80a666928c4cae0578212d7d9c8893c7a84f

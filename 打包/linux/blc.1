@@ -1,0 +1,80 @@
+.TH BLC 1 "2027-01-02" "B.L. 编译器 1.9.10" "用户命令"
+.SH 名称
+blc \- 把 B.L. 语言源码编译成原生可执行文件
+.SH 用法
+.B blc
+.I 程序.bl
+.RB [ \-o
+.IR 输出名 ]
+.RB [ \-\-rt
+.IR 运行时目录 ]
+.br
+.B blc
+.B \-\-version
+.br
+.B blc
+.B \-\-help
+.SH 说明
+B.L. 是一门语法贴近中文母语的编程语言。
+.B blc
+先把
+.I 程序.bl
+翻译成 C 源码，再调用本机的 C 编译器生成独立的可执行文件，
+所以产物不依赖 blc 本身，也不依赖任何 B.L. 运行时库。
+.PP
+不带
+.B \-o
+时，输出文件名由输入文件名决定。
+.PP
+输出面向 Quiddre QK 微内核的 .qe 程序时，必须显式给
+.BR \-o \ 名字.qe
+（直接给 .qe 后缀），否则会生成 Linux 原生可执行文件，
+塞进 QK 的文件系统里会触发 PAGE FAULT。
+.SH 选项
+.TP
+.B \-o \fI输出名\fR
+指定输出文件名。后缀决定目标形态：普通名字出可执行文件，.qe 出 QK 程序。
+.TP
+.B \-\-rt \fI目录\fR
+指定运行时源码目录（里面应有 blrt.c、blrt.h）。
+不指定时依次找：环境变量
+.BR BL_RT 、
+blc 自身所在目录、该目录下的 blc-src、再退到
+.IR /usr/share/blc .
+.TP
+.B \-\-lite
+走瘦版：只带用得到的那部分运行时，产物更小。
+.TP
+.B \-\-version
+打印版本号后退出。
+.TP
+.B \-\-help
+打印用法后退出。
+.SH 环境变量
+.TP
+.B BL_RT
+运行时源码目录。装了 deb / Flatpak 之后一般不需要设，blc 会自己找到
+.IR /usr/share/blc .
+.TP
+.B CC
+指定调用哪个 C 编译器，默认 gcc。
+.SH 文件
+.TP
+.I /usr/share/blc/blrt.c
+运行时 C 源码，每次编译都会被一起编进去。
+.TP
+.I /usr/share/blc/blrt.h
+运行时头文件。
+.TP
+.I /usr/share/blc/qk/
+面向 QK 微内核时用的另一套运行时（crt0.S、qklib.c、链接脚本）。
+.SH 示例
+.nf
+blc hello.bl                    # 生成 ./hello
+blc hello.bl -o /tmp/hi         # 生成 /tmp/hi
+blc 画布拖动.bl -o drag4.qe     # 生成 QK 可跑的 .qe
+.fi
+.SH 参见
+.BR gcc (1)
+.SH 作者
+lzm-Python <https://github.com/lzm-Python/quiddre-blc>

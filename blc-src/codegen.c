@@ -318,7 +318,7 @@ static int resolve(Fx *f, const char *nm, char *out) {
     return 0;
 }
 
-static void gexpr(Fx *f, Node *n, char *out);
+static void gexpr(Fx *f, Node *n, char *out, size_t cap);
 static void gstmt(Fx *f, Node *s);
 
 static void gblock(Fx *f, Node *b) {
@@ -340,7 +340,7 @@ static void gstmt(Fx *f, Node *s) {
     case N_LET:
     case N_SET: {
         char nm[4096];
-        gexpr(f, s->a, a);
+        gexpr(f, s->a, a, sizeof(a));
         if (s->k == N_LET && f->inmain) addlive(f, s->name);
         if (!resolve(f, s->name, nm)) {
             err_set(ln, "变量 %s 在这里看不到，先用 let 定义（编译版只能访问全局变量和自己函数里的变量）", s->name);
@@ -351,19 +351,19 @@ static void gstmt(Fx *f, Node *s) {
     }
 
     case N_SETIDX:
-        gexpr(f, s->a, a);
-        gexpr(f, s->b, b2);
-        gexpr(f, s->c, c);
+        gexpr(f, s->a, a, sizeof(a));
+        gexpr(f, s->b, b2, sizeof(b2));
+        gexpr(f, s->c, c, sizeof(c));
         bf(&f->body, "bl_setindex(%s, %s, %s, %d);\n", a, b2, c, ln);
         break;
 
     case N_EXPR:
-        gexpr(f, s->a, a);
+        gexpr(f, s->a, a, sizeof(a));
         bf(&f->body, "(void)%s;\n", a);
         break;
 
     case N_IF:
-        gexpr(f, s->a, a);
+        gexpr(f, s->a, a, sizeof(a));
         bf(&f->body, "if (bl_truth(%s)) {\n", a);
         gblock(f, s->b);
         if (s->c) {
@@ -376,7 +376,7 @@ static void gstmt(Fx *f, Node *s) {
 
     case N_WHILE:
         bs(&f->body, "for (;;) {\n");
-        gexpr(f, s->a, a);
+        gexpr(f, s->a, a, sizeof(a));
         bf(&f->body, "if (!bl_truth(%s)) break;\n", a);
         f->loop++;
         gblock(f, s->b);
@@ -386,7 +386,7 @@ static void gstmt(Fx *f, Node *s) {
 
     case N_FOR: {
         char seq[32], i[24], cnt[24], nm[512], nm2[512];
-        gexpr(f, s->a, seq);
+        gexpr(f, s->a, seq, sizeof(seq));
         tmpname(f, i, sizeof(i));
         tmpname(f, cnt, sizeof(cnt));
         if (f->inmain) addlive(f, s->name);
@@ -426,7 +426,7 @@ static void gstmt(Fx *f, Node *s) {
             err_set(ln, "return 只能写在函数里面");
             return;
         }
-        if (s->a) gexpr(f, s->a, a);
+        if (s->a) gexpr(f, s->a, a, sizeof(a));
         else strcpy(a, "bl_null()");
         if (f->ntry > 0) {
             /* 在 试 里面：先把值存起来，跳到收尾处跑完 最后 再真的返回 */
@@ -547,12 +547,12 @@ static const char *bop_name(int op) {
     return "BOP_ADD";
 }
 
-static void gexpr(Fx *f, Node *n, char *out) {
+static void gexpr(Fx *f, Node *n, char *out, size_t cap) {
     char a[512], b2[512], t[24];
     int i;
 
     if (g_err || !n) {
-        snprintf(out, 512, "bl_null()");
+        snprintf(out, cap, "bl_null()");
         return;
     }
 
@@ -560,7 +560,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
     case N_NUM:
         tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_num(%.17g);\n", t, n->num);
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
 
     case N_STR:
@@ -570,19 +570,19 @@ static void gexpr(Fx *f, Node *n, char *out) {
         bs(&f->body, " = bl_str(");
         cstr(&f->body, n->name, (int)strlen(n->name));
         bf(&f->body, ", %d);\n", (int)strlen(n->name));
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
 
     case N_NULL:
         tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_null();\n", t);
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
 
     case N_VAR: {
         char nm[4096];
         if (resolve(f, n->name, nm)) {
-            snprintf(out, 512, "%s", nm);
+            snprintf(out, cap, "%s", nm);
             return;
         }
         /* 找不到就交给运行时当内置函数查，查不到再报“变量没定义” */
@@ -592,7 +592,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
         bs(&f->body, " = bl_getnative(");
         cstr(&f->body, n->name, (int)strlen(n->name));
         bs(&f->body, ");\n");
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
     }
 
@@ -600,31 +600,31 @@ static void gexpr(Fx *f, Node *n, char *out) {
         tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_newdict();\n", t);
         for (i = 0; i + 1 < n->n; i += 2) {
-            gexpr(f, n->v[i], a);
-            gexpr(f, n->v[i + 1], b2);
+            gexpr(f, n->v[i], a, sizeof(a));
+            gexpr(f, n->v[i + 1], b2, sizeof(b2));
             bf(&f->body, "bl_dict_set(%s, %s, %s);\n", t, a, b2);
         }
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
 
     case N_SLICE: {
         char s1[512], s2[512];
-        gexpr(f, n->a, a);
-        if (n->b) gexpr(f, n->b, s1); else snprintf(s1, 512, "bl_null()");
-        if (n->c) gexpr(f, n->c, s2); else snprintf(s2, 512, "bl_null()");
+        gexpr(f, n->a, a, sizeof(a));
+        if (n->b) gexpr(f, n->b, s1, sizeof(s1)); else snprintf(s1, 512, "bl_null()");
+        if (n->c) gexpr(f, n->c, s2, sizeof(s2)); else snprintf(s2, 512, "bl_null()");
         tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_slice(%s, %s, %s, %d);\n", t, a, s1, s2, n->ln);
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
     }
 
     case N_METHOD: {
         char rv[512], av[24];
-        gexpr(f, n->a, rv);
+        gexpr(f, n->a, rv, sizeof(rv));
         tmpname(f, av, sizeof(av));
         bf(&f->body, "BVal %s[%d];\n", av, n->n ? n->n : 1);
         for (i = 0; i < n->n; i++) {
-            gexpr(f, n->v[i], a);
+            gexpr(f, n->v[i], a, sizeof(a));
             bf(&f->body, "%s[%d] = %s;\n", av, i, a);
         }
         tmpname(f, t, sizeof(t));
@@ -635,7 +635,7 @@ static void gexpr(Fx *f, Node *n, char *out) {
         bs(&f->body, ",");
         cstr(&f->body, n->name, (int)strlen(n->name));
         bf(&f->body, ", %s, %d, %d);\n", av, n->n, n->ln);
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
     }
 
@@ -643,67 +643,69 @@ static void gexpr(Fx *f, Node *n, char *out) {
         tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_newlist();\n", t);
         for (i = 0; i < n->n; i++) {
-            gexpr(f, n->v[i], a);
+            gexpr(f, n->v[i], a, sizeof(a));
             bf(&f->body, "bl_list_add(%s, %s);\n", t, a);
         }
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
 
     case N_UN:
-        gexpr(f, n->a, a);
+        gexpr(f, n->a, a, sizeof(a));
         tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_un(%s, %s, %d);\n", t, bop_name(n->op), a, n->ln);
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
 
     case N_BIN:
         if (n->op == OP_AND || n->op == OP_OR) {
-            gexpr(f, n->a, a);
+            gexpr(f, n->a, a, sizeof(a));
             tmpname(f, t, sizeof(t));
             bf(&f->body, "BVal %s;\n", t);
             bf(&f->body, "if (%sbl_truth(%s)) {\n",
                n->op == OP_OR ? "" : "!", a);
             bf(&f->body, "%s = %s;\n", t, a);
             bs(&f->body, "} else {\n");
-            gexpr(f, n->b, b2);
+            gexpr(f, n->b, b2, sizeof(b2));
             bf(&f->body, "%s = %s;\n", t, b2);
             bs(&f->body, "}\n");
-            snprintf(out, 512, "%s", t);
+            snprintf(out, cap, "%s", t);
             break;
         }
-        gexpr(f, n->a, a);
-        gexpr(f, n->b, b2);
+        gexpr(f, n->a, a, sizeof(a));
+        gexpr(f, n->b, b2, sizeof(b2));
         tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_op(%s, %s, %s, %d);\n", t, bop_name(n->op), a, b2, n->ln);
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
 
     case N_INDEX:
-        gexpr(f, n->a, a);
-        gexpr(f, n->b, b2);
+        gexpr(f, n->a, a, sizeof(a));
+        gexpr(f, n->b, b2, sizeof(b2));
         tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_index(%s, %s, %d);\n", t, a, b2, n->ln);
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
 
     case N_CALL: {
-        char fv[32], av[24];
-        gexpr(f, n->a, fv);
+        /* fv 装的是被调函数的表达式/名字，中文名会被拆成 gf__ue6_u94_... 很长，
+           不能只给 32 字节，否则名字被截断后生成的 C 代码找不到符号 */
+        char fv[512], av[64];
+        gexpr(f, n->a, fv, sizeof(fv));
         tmpname(f, av, sizeof(av));
         bf(&f->body, "BVal %s[%d];\n", av, n->n ? n->n : 1);
         for (i = 0; i < n->n; i++) {
-            gexpr(f, n->v[i], a);
+            gexpr(f, n->v[i], a, sizeof(a));
             bf(&f->body, "%s[%d] = %s;\n", av, i, a);
         }
         tmpname(f, t, sizeof(t));
         bf(&f->body, "BVal %s = bl_call(%s, %s, %d, %d);\n", t, fv, av, n->n, n->ln);
-        snprintf(out, 512, "%s", t);
+        snprintf(out, cap, "%s", t);
         break;
     }
 
     default:
         err_set(n->ln, "内部错误：这个表达式生成不了");
-        snprintf(out, 512, "bl_null()");
+        snprintf(out, cap, "bl_null()");
         break;
     }
 }
@@ -780,7 +782,7 @@ char *blc_gen(Node *prog) {
                 Buf hold = f.body;
                 char dv[512];
                 memset(&f.body, 0, sizeof(f.body));
-                gexpr(&f, fn->v[k]->a, dv);
+                gexpr(&f, fn->v[k]->a, dv, sizeof(dv));
                 if (f.body.p && f.body.n > 0) {
                     bgrow(&funcs, f.body.n);
                     memcpy(funcs.p + funcs.n, f.body.p, (size_t)f.body.n);
